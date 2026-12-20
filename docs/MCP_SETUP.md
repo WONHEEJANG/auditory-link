@@ -1,4 +1,4 @@
-# MCP 설정 가이드 — Auditory Link v0.1
+# MCP 설정 가이드 — Auditory Link v0.4
 
 `auditory-link-mcp`는 stdio(줄 단위 JSON-RPC 2.0) MCP 서버입니다. 실행 중인 Auditory Link 앱의
 `~/Library/Application Support/AuditoryLink/endpoint.json`(0600)을 읽어 `127.0.0.1`의 로컬 HTTP API에
@@ -12,6 +12,7 @@ Bearer 토큰으로 프록시합니다. 앱이 꺼져 있으면 툴 호출은 `i
   - `AUDITORY_LINK_RECIPIENT` — 승인 창·감사 로그에 표시되는 수신처 별칭(예: `claude-desktop`, `codex`). 생략 시 MCP `initialize`의 `clientInfo.name`.
   - `AUDITORY_LINK_ENDPOINT` — `endpoint.json` 경로 재정의(기본값 사용 권장).
   - `AUDITORY_LINK_DEBUG=1` — 진단 로그를 stderr로.
+  - DAW 데이터는 앱(`AuditoryLink`) 쪽 설정을 따릅니다: `AUDITORY_LINK_DAW_PROJECT`(예: `/path/song.rpp`·`song.als`·`Song.logicx`), `AUDITORY_LINK_DAW_ADAPTER`, `AUDITORY_LINK_REAPER_WEB_URL`/`_PORT`, `AUDITORY_LINK_ABLETON_OSC=1`, `AUDITORY_LINK_PTSL_BRIDGE`, 또는 `~/Library/Application Support/AuditoryLink/daw.json`. MCP 프로세스 자체는 별도 설정이 필요 없고, 앱이 실행 중이면 같은 로컬 API(`/v1/session`, `/v1/track`, `/v1/midi`)를 통해 자동으로 전달됩니다.
 - `auditory-link-mcp --version` / `--help`로 버전·사용법 확인.
 
 ## Claude Desktop
@@ -30,7 +31,7 @@ Bearer 토큰으로 프록시합니다. 앱이 꺼져 있으면 툴 호출은 `i
 ```
 
 저장 후 Claude Desktop을 완전히 종료(Cmd+Q)했다가 다시 엽니다. 대화 입력창의 도구 아이콘에서
-`get_capabilities` 등 6개 툴이 보이면 연결된 것입니다.
+`get_capabilities`, `get_session`, `get_track_detail`, `get_midi_notes`, `measure_range`, `get_audio`, `get_spectrogram`, `stop_and_clear` 8개 툴이 보이면 연결된 것입니다.
 
 ## Codex CLI
 
@@ -64,7 +65,7 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 ```bash
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"manual","version":"1"},"capabilities":{}}}' \
   | /Applications/AuditoryLink.app/Contents/MacOS/auditory-link-mcp
-# → {"id":1,"jsonrpc":"2.0","result":{"capabilities":{...},"protocolVersion":"2025-06-18","serverInfo":{"name":"auditory-link","version":"0.1.0"},...}}
+# → {"id":1,"jsonrpc":"2.0","result":{"capabilities":{...},"protocolVersion":"2025-06-18","serverInfo":{"name":"auditory-link","version":"0.4.0"},...}}
 ```
 
 에이전트에게 물어보는 예:
@@ -80,3 +81,14 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
 2. 사용자가 메뉴 막대의 Auditory Link 승인 창에서 **한 번 허용** 클릭(30초 내, 기본 선택은 거절).
 3. 에이전트가 같은 인자로 `get_audio` 재호출 → MCP `audio`(WAV) + 메타.
 4. 같은 승인으로 다시 호출하면 새 승인 창이 뜹니다(1회성). 거절된 요청은 `POLICY_DENIED`를 유지합니다.
+
+## DAW 데이터 툴 (v0.4)
+
+DAW 어댑터가 연결되면(`get_capabilities.session_adapter.daw_session_supported == true`) 아래 순서로 세션 전체를 조회할 수 있습니다.
+
+1. `get_session` (기본 `detail:"summary"`) → `daw{tempo·박자표·샘플레이트·플레이헤드·선택·루프·마커·마스터 버스·라이브 트랜스포트}` + `tracks[]`(id·index·name·type·mute/solo/arm·volume_db·pan·color·라우팅·플러그인 이름·센드/클립 수·MIDI 노트 수).
+2. `get_session {detail:"full", track_ids:[...]}` → 플러그인 체인(제조사·포맷·바이패스·파라미터), 센드(대상·레벨 dB·pre/post), 클립(이름·시작/길이·뮤트·MIDI/오디오), 오토메이션 레인 요약.
+3. `get_track_detail {track_index:2, include_notes:true}` → 한 트랙의 플러그인 파라미터 전체·오토메이션 커브 포인트·클립·MIDI 노트.
+4. `get_midi_notes {track_index:2, start_beat:0, end_beat:16, limit:500}` → `[pitch, velocity, startBeat, durationBeats, channel]` 배열·페이징.
+
+어댑터 미연결 시 `get_session`은 `Main Mix` 별칭 1개와 `daw:null`을 돌려주고, `get_track_detail`/`get_midi_notes`는 `UNSUPPORTED(no_daw_adapter)` 오류를 돌려줍니다. 원음(`get_audio`) 승인 흐름은 v0.3과 동일합니다.

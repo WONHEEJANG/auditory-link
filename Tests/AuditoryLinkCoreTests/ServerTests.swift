@@ -31,7 +31,7 @@ final class ServerTests: XCTestCase {
 
         let ok = await httpCall(server: server, method: "GET", path: "/v1/capabilities", requestId: "req-test-42")
         XCTAssertEqual(ok.status, 200)
-        XCTAssertEqual(ok.json["version"] as? String, "0.3")
+        XCTAssertEqual(ok.json["version"] as? String, "0.4")
         XCTAssertEqual(ok.json["request_id"] as? String, "req-test-42")
 
         let unknown = await httpCall(server: server, method: "GET", path: "/v1/nope")
@@ -64,7 +64,7 @@ final class ServerTests: XCTestCase {
         let cap = await httpCall(server: server, method: "GET", path: "/v1/capabilities")
         XCTAssertEqual(cap.status, 200)
         let json = cap.json
-        XCTAssertEqual(json["version"] as? String, "0.3")
+        XCTAssertEqual(json["version"] as? String, "0.4")
         XCTAssertEqual(json["state"] as? String, "capturing")
         let capture = json["capture"] as? [String: Any] ?? [:]
         XCTAssertEqual(capture["active"] as? Bool, true)
@@ -177,7 +177,7 @@ final class ServerTests: XCTestCase {
         // 1) measure_range (500 ms → 2 windows)
         let measure = await httpCall(server: server, method: "POST", path: "/v1/measure", body: ["session_id": sid, "duration_ms": 500], requestId: "req-m1")
         XCTAssertEqual(measure.status, 200)
-        XCTAssertEqual(measure.json["version"] as? String, "0.3")
+        XCTAssertEqual(measure.json["version"] as? String, "0.4")
         XCTAssertEqual(measure.json["request_id"] as? String, "req-m1")
         XCTAssertEqual(measure.json["range_id"] as? String, "r1")
         XCTAssertEqual(measure.json["pass_id"] as? String, "p1")

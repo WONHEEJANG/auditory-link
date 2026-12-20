@@ -33,7 +33,8 @@ public enum TrackAliasRule {
 }
 
 /// Read-only DAW session adapter interface (layer 2 of the hybrid architecture).
-/// v0.1 ships only stubs: Pro Tools Scripting SDK (PTSL 2022.12+) and Logic/REAPER adapters come later.
+/// v0.4 ships real adapters in DAWReaper.swift, DAWAbleton.swift, DAWLogic.swift, DAWPTSL.swift,
+/// coordinated by `DAWManager`. These legacy stub types remain for source compatibility.
 public protocol DAWSessionProvider {
     var identifier: String { get }
     var displayName: String { get }
@@ -45,7 +46,7 @@ public protocol DAWSessionProvider {
 public struct ProToolsSessionStub: DAWSessionProvider {
     public init() {}
     public var identifier: String { "pro-tools-stub" }
-    public var displayName: String { "Pro Tools (PTSL) — v0.2 예정" }
+    public var displayName: String { "Pro Tools (PTSL) — DAWPTSL.swift 어댑터 사용" }
     public var isConnected: Bool { false }
     public func tracks() -> [TrackAlias] { return [] }
 }
@@ -53,7 +54,7 @@ public struct ProToolsSessionStub: DAWSessionProvider {
 public struct LogicSessionStub: DAWSessionProvider {
     public init() {}
     public var identifier: String { "logic-stub" }
-    public var displayName: String { "Logic Pro — v0.2 예정" }
+    public var displayName: String { "Logic Pro — DAWLogic.swift 어댑터 사용" }
     public var isConnected: Bool { false }
     public func tracks() -> [TrackAlias] { return [] }
 }
@@ -65,16 +66,29 @@ public enum DAWSupport {
         return providers.first { $0.isConnected }
     }
 
+    /// No-adapter capability snapshot (static; the live server uses DAWManager.capabilitiesJSON(from:)).
     public static var capabilitiesJSON: [String: Any] {
+        let placeholders: [DAWAdapterProbe] = [
+            DAWAdapterProbe(id: "reaper", name: "REAPER", connected: false, state: "not_configured", message: "REAPER 어댑터 미연결", dataCapabilities: DAWDataCapabilities.reaper),
+            DAWAdapterProbe(id: "ableton", name: "Ableton Live", connected: false, state: "not_configured", message: "Ableton 어댑터 미연결", dataCapabilities: DAWDataCapabilities.ableton),
+            DAWAdapterProbe(id: "logic", name: "Logic Pro", connected: false, state: "not_configured", message: "Logic 어댑터 미연결", dataCapabilities: DAWDataCapabilities.logic),
+            DAWAdapterProbe(id: "pro-tools", name: "Pro Tools (PTSL)", connected: false, state: "not_configured", message: "PTSL 브리지 미연결", dataCapabilities: DAWDataCapabilities.proTools)
+        ]
         return [
             "daw": "none",
             "daw_session_supported": false,
-            "midi": false,
+            "rich_session_supported": false,
             "per_track_signal": false,
             "track_aliases_only": true,
-            "supported_adapters": [] as [String],
-            "stubs": ["pro-tools-ptsl", "logic-pro"],
-            "note": "v0.1은 DAW 어댑터 미연결(스텁만 존재) — 오디오 출력 신호만 관찰하며 트랙 목록은 별칭 1개(Main Mix)로 표시됩니다. Pro Tools PTSL·Logic 어댑터는 v0.2 예정."
+            "supported_adapters": ["reaper", "ableton", "logic", "pro-tools"],
+            "adapters": placeholders.map { $0.jsonObject },
+            "supported_data": DAWDataCapabilities.all,
+            "detail_tools": ["get_session", "get_track_detail", "get_midi_notes"],
+            "stubs": [] as [String],
+            "connected_adapter": NSNull(),
+            "active_adapter": NSNull(),
+            "live": false,
+            "note": "DAW 어댑터 미연결 — 오디오 출력 신호만 관찰하며 트랙 목록은 별칭 1개(Main Mix)로 표시됩니다. v0.4 어댑터는 프로젝트 파일(.rpp/.als/.logicx) 또는 REAPER Web Remote·AbletonOSC·PTSL 브리지 설정 시 연결됩니다."
         ]
     }
 

@@ -65,7 +65,7 @@ public final class URLSessionTransport: HTTPTransport {
 /// loopback HTTP API using the per-install token from endpoint.json.
 public final class MCPEngine {
     public static let serverName = "auditory-link"
-    public static let serverVersion = "0.3.0"
+    public static let serverVersion = "0.4.0"
     public static let supportedProtocolVersions = ["2024-11-05", "2025-03-26", "2025-06-18"]
     public static let latestProtocolVersion = "2025-06-18"
 
@@ -123,7 +123,7 @@ public final class MCPEngine {
                 "protocolVersion": negotiatedProtocolVersion,
                 "capabilities": ["tools": ["listChanged": false]],
                 "serverInfo": ["name": MCPEngine.serverName, "version": MCPEngine.serverVersion],
-                "instructions": "Auditory Link는 DAW에서 재생 중인 오디오의 최근 30초를 측정해 기존 AI 에이전트에 전달하는 로컬 MCP 서버입니다. 순서: get_capabilities → get_session → measure_range → (필요 시) get_audio 또는 get_spectrogram. get_audio(원음 WAV)는 사용자의 1회 승인이 필요하며, 승인 전 호출은 isError:true와 error.code=APPROVAL_PENDING을 반환합니다. 사용자가 앱 승인 창에서 허용한 뒤 30초 안에 같은 인자로 다시 호출하세요. 승인 요청이 만료되거나 거절되면 같은 수신처·세션은 60초 쿨다운에 들어가, 그 동안 get_audio는 새 승인 창 없이 POLICY_DENIED(reason=approval_cooldown, retry_after_seconds 포함)를 반환하므로 retry_after_seconds 뒤에 다시 시도하세요. 오류 코드: NO_SIGNAL, NOT_ENOUGH_AUDIO, STALE_RANGE, POLICY_DENIED, APPROVAL_PENDING, UNSUPPORTED, TOO_LARGE. 실제 트랙 이름·파일 경로는 절대 제공되지 않습니다."
+                "instructions": "Auditory Link는 DAW의 최근 오디오(측정값·스펙트로그램·승인된 원음)와 DAW 세션 데이터를 기존 AI 에이전트에 전달하는 로컬 MCP 서버입니다. 순서: get_capabilities → get_session(detail=\"summary\"|\"full\", track_ids 선택) → (필요 시) get_track_detail / get_midi_notes → measure_range → get_audio 또는 get_spectrogram. get_session은 DAW 어댑터가 연결되면 세션 전역(DAW·프로젝트·템포·박자표·샘플레이트·플레이헤드·선택 구간·루프·마커·마스터 버스)과 트랙 목록(id·이름·유형·음소거·솔로·암·볼륨 dB·팬·색·입출력 라우팅·플러그인·센드·클립)을 반환합니다. detail=\"full\"은 플러그인 체인/파라미터·센드·클립을 포함하고, get_track_detail은 한 트랙의 플러그인 파라미터·오토메이션 커브·클립·선택적 MIDI 노트를, get_midi_notes는 [pitch, velocity, startBeat, durationBeats, channel] 배열을 반환합니다. DAW 어댑터가 없으면 트랙은 Main Mix 별칭 1개이고 상세 툴은 UNSUPPORTED를 반환합니다. get_audio(원음 WAV)는 사용자의 1회 승인이 필요하며, 승인 전 호출은 isError:true와 error.code=APPROVAL_PENDING을 반환합니다. 사용자가 앱 승인 창에서 허용한 뒤 30초 안에 같은 인자로 다시 호출하세요. 승인 요청이 만료되거나 거절되면 같은 수신처·세션은 60초 쿨다운에 들어가, 그 동안 get_audio는 새 승인 창 없이 POLICY_DENIED(reason=approval_cooldown, retry_after_seconds 포함)를 반환하므로 retry_after_seconds 뒤에 다시 시도하세요. 오류 코드: NO_SIGNAL, NOT_ENOUGH_AUDIO, STALE_RANGE, POLICY_DENIED, APPROVAL_PENDING, UNSUPPORTED, TOO_LARGE, NOT_FOUND, BAD_REQUEST."
             ]
             return response(id: idAny, result: result)
 
@@ -181,13 +181,55 @@ public final class MCPEngine {
         ],
         [
             "name": "get_session",
-            "description": "현재 세션 정보(session_id, snapshot_id, observed_at, 재생 상태 transport, 트랙 별칭·유형 목록, 오디오 소스)를 반환합니다. 트랙 이름은 별칭뿐이며 실제 트랙 이름·파일 경로는 포함하지 않고, 개별 트랙 신호 청취도 지원하지 않습니다(v0.1).",
+            "description": "현재 세션 정보를 반환합니다. DAW 어댑터가 연결되면 `daw` 객체에 세션 전역(DAW 이름/버전, 프로젝트명·경로, 템포 BPM, 박자표, 샘플레이트, 플레이헤드, 선택 구간, 루프 on/off·구간, 마커/로케이터/섹션, 마스터 버스 볼륨·피크·플러그인, 라이브 트랜스포트)이 들어가고, `tracks`에 전체 트랙 목록(id, index, name, type, muted, soloed, armed, volume_db, pan, color, input_routing, output_routing, 플러그인/센드/클립 요약, MIDI 노트 수, 오토메이션 레인 수)이 들어갑니다. detail=\"summary\"(기본)는 토큰을 아끼기 위해 플러그인 이름 목록·클립 요약만, detail=\"full\"은 플러그인 체인(이름·제조사·포맷·바이패스·주요 파라미터), 센드(대상·레벨 dB·pre/post), 클립(이름·시작/길이·뮤트·MIDI/오디오) 전체를 포함합니다. track_ids로 특정 트랙(id·1-based index·이름)만 고를 수 있습니다. DAW 어댑터가 없으면 `tracks`는 Main Mix 별칭 1개, `daw`는 null입니다.",
             "inputSchema": [
                 "type": "object",
-                "properties": [String: Any](),
+                "properties": [
+                    "detail": ["type": "string", "enum": ["summary", "full"], "description": "summary(기본) 또는 full"],
+                    "track_ids": ["type": "array", "items": ["type": "string"], "description": "선택: 특정 트랙 id/1-based index/이름만 반환"]
+                ],
                 "additionalProperties": false
             ],
             "annotations": ["readOnlyHint": true, "idempotentHint": true]
+        ],
+        [
+            "name": "get_track_detail",
+            "description": "DAW 트랙 하나의 상세 정보를 반환합니다: 플러그인 체인과 파라미터 목록(이름·값·최소/최대/기본값), 센드 목록, 클립 목록, 오토메이션 레인 요약과 커브 포인트(max_automation_points, 기본 200), 그리고 include_notes=true일 때 MIDI 노트 배열까지. track_id·track_index(1부터)·track_name 중 하나로 지정하세요. DAW 어댑터 미연결 시 UNSUPPORTED, 없는 트랙은 NOT_FOUND를 반환합니다.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "track_id": ["type": "string", "description": "트랙 id (get_session.tracks[].id)"],
+                    "track_index": ["type": "integer", "minimum": 1, "description": "1-based 트랙 index"],
+                    "track_name": ["type": "string", "description": "트랙 이름 또는 별칭(대소문자 무시)"],
+                    "include_notes": ["type": "boolean", "description": "true면 MIDI 노트 배열 포함(기본 false)"],
+                    "note_limit": ["type": "integer", "minimum": 1, "maximum": 5000, "description": "include_notes 시 최대 노트 수(기본 500)"],
+                    "clip_id": ["type": "string", "description": "선택: MIDI 노트를 특정 클립으로 제한"],
+                    "start_beat": ["type": "number", "description": "선택: 이 박자 이후에 겹치는 노트만"],
+                    "end_beat": ["type": "number", "description": "선택: 이 박자 이전에 시작하는 노트만"],
+                    "max_automation_points": ["type": "integer", "minimum": 0, "maximum": 2000, "description": "오토메이션 레인당 최대 포인트(기본 200)"]
+                ],
+                "additionalProperties": false
+            ],
+            "annotations": ["readOnlyHint": true, "idempotentHint": true]
+        ],
+        [
+            "name": "get_midi_notes",
+            "description": "DAW 트랙의 MIDI 노트 배열을 [pitch, velocity, startBeat, durationBeats, channel] 형태로 반환합니다(startBeat는 프로젝트 타임라인 기준 박, channel은 1부터). track_id·track_index(1부터)·track_name 중 하나로 지정하고, clip_id·start_beat·end_beat로 범위를 좁힐 수 있으며 offset·limit(기본 1000, 최대 5000)으로 페이징합니다. 응답의 columns로 열 순서를 확인하세요. DAW 어댑터 미연결 시 UNSUPPORTED.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "track_id": ["type": "string"],
+                    "track_index": ["type": "integer", "minimum": 1],
+                    "track_name": ["type": "string"],
+                    "clip_id": ["type": "string", "description": "선택: 특정 클립의 노트만"],
+                    "start_beat": ["type": "number", "description": "선택: 이 박자 이후에 겹치는 노트만"],
+                    "end_beat": ["type": "number", "description": "선택: 이 박자 이전에 시작하는 노트만"],
+                    "offset": ["type": "integer", "minimum": 0, "description": "건너뛸 노트 수(기본 0)"],
+                    "limit": ["type": "integer", "minimum": 1, "maximum": 5000, "description": "최대 반환 노트 수(기본 1000)"]
+                ],
+                "additionalProperties": false
+            ],
+            "annotations": ["readOnlyHint": true]
         ],
         [
             "name": "measure_range",
@@ -271,8 +313,65 @@ public final class MCPEngine {
             method = "GET"
             path = "/v1/capabilities"
         case "get_session":
-            method = "GET"
-            path = "/v1/session"
+            var b: [String: Any] = [:]
+            if let detail = arguments["detail"] as? String, !detail.isEmpty { b["detail"] = detail }
+            if let ids = arguments["track_ids"] {
+                if let arr = ids as? [Any] {
+                    let strings = arr.compactMap { item -> String? in
+                        if let s = item as? String { return s }
+                        if let n = item as? NSNumber { return n.stringValue }
+                        return nil
+                    }
+                    if !strings.isEmpty { b["track_ids"] = strings }
+                } else if let s = ids as? String, !s.isEmpty {
+                    b["track_ids"] = [s]
+                }
+            }
+            if b.isEmpty {
+                method = "GET"
+                path = "/v1/session"
+            } else {
+                method = "POST"
+                path = "/v1/session"
+                body = b
+            }
+        case "get_track_detail":
+            var b: [String: Any] = [:]
+            for key in ["track_id", "track_name", "clip_id"] {
+                if let s = arguments[key] as? String, !s.isEmpty { b[key] = s }
+            }
+            for key in ["track_index", "note_limit", "max_automation_points"] {
+                if let n = intArgument(arguments[key]) { b[key] = n }
+            }
+            for key in ["start_beat", "end_beat"] {
+                if let n = arguments[key] as? NSNumber { b[key] = n.doubleValue }
+                else if let d = arguments[key] as? Double { b[key] = d }
+            }
+            if let inc = arguments["include_notes"] as? Bool { b["include_notes"] = inc }
+            guard b["track_id"] != nil || b["track_index"] != nil || b["track_name"] != nil else {
+                return toolError(requestId: requestId, code: ALErrorCode.badRequest.rawValue, message: "track_id, track_index(1부터), track_name 중 하나가 필요합니다. get_session으로 트랙 목록을 확인하세요.")
+            }
+            method = "POST"
+            path = "/v1/track"
+            body = b
+        case "get_midi_notes":
+            var b: [String: Any] = [:]
+            for key in ["track_id", "track_name", "clip_id"] {
+                if let s = arguments[key] as? String, !s.isEmpty { b[key] = s }
+            }
+            for key in ["track_index", "offset", "limit"] {
+                if let n = intArgument(arguments[key]) { b[key] = n }
+            }
+            for key in ["start_beat", "end_beat"] {
+                if let n = arguments[key] as? NSNumber { b[key] = n.doubleValue }
+                else if let d = arguments[key] as? Double { b[key] = d }
+            }
+            guard b["track_id"] != nil || b["track_index"] != nil || b["track_name"] != nil else {
+                return toolError(requestId: requestId, code: ALErrorCode.badRequest.rawValue, message: "track_id, track_index(1부터), track_name 중 하나가 필요합니다. get_session으로 트랙 목록을 확인하세요.")
+            }
+            method = "POST"
+            path = "/v1/midi"
+            body = b
         case "measure_range":
             guard let sessionId = arguments["session_id"] as? String, !sessionId.isEmpty else {
                 return toolError(requestId: requestId, code: ALErrorCode.badRequest.rawValue, message: "session_id(문자열)가 필요합니다. 먼저 get_session을 호출하세요.")

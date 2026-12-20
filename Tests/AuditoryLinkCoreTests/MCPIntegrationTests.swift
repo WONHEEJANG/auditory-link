@@ -69,7 +69,7 @@ final class MCPChildProcess {
     }
 }
 
-private func locateMCPBinary() -> URL? {
+func locateMCPBinary() -> URL? {
     if let override = ProcessInfo.processInfo.environment["AL_MCP_BIN"], FileManager.default.isExecutableFile(atPath: override) {
         return URL(fileURLWithPath: override)
     }
@@ -96,7 +96,7 @@ final class MCPEngineUnitTests: XCTestCase {
         XCTAssertEqual(result["isError"] as? Bool, true)
         let sc = result["structuredContent"] as? [String: Any] ?? [:]
         XCTAssertEqual(sc["error_code"] as? String, "APP_NOT_RUNNING")
-        XCTAssertEqual(sc["version"] as? String, "0.3")
+        XCTAssertEqual(sc["version"] as? String, "0.4")
     }
 
     func testUnknownMethodAndNotificationHandling() {
@@ -124,7 +124,7 @@ final class MCPEngineUnitTests: XCTestCase {
             return XCTFail("bad tools/list")
         }
         let names = Set(tools.compactMap { $0["name"] as? String })
-        XCTAssertEqual(names, ["get_capabilities", "get_session", "measure_range", "get_audio", "get_spectrogram", "stop_and_clear"])
+        XCTAssertEqual(names, ["get_capabilities", "get_session", "get_track_detail", "get_midi_notes", "measure_range", "get_audio", "get_spectrogram", "stop_and_clear"])
     }
 }
 
@@ -197,12 +197,12 @@ final class MCPIntegrationTests: XCTestCase {
         // tools/list
         let listResp = call("tools/list")
         let tools = (listResp["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
-        XCTAssertEqual(tools.count, 6)
+        XCTAssertEqual(tools.count, 8)
 
         // get_capabilities
         let cap = callTool("get_capabilities")
         XCTAssertEqual(cap.result["isError"] as? Bool, false)
-        XCTAssertEqual(cap.payload["version"] as? String, "0.3")
+        XCTAssertEqual(cap.payload["version"] as? String, "0.4")
         XCTAssertEqual(cap.payload["state"] as? String, "capturing")
         let audioCap = cap.payload["audio"] as? [String: Any] ?? [:]
         XCTAssertEqual(audioCap["policy"] as? String, "approval_required")
@@ -276,6 +276,17 @@ final class MCPIntegrationTests: XCTestCase {
         let again = callTool("get_audio", ["session_id": sid, "range_id": rangeId])
         XCTAssertEqual(again.result["isError"] as? Bool, true)
         XCTAssertEqual((again.result["structuredContent"] as? [String: Any])?["error_code"] as? String, "APPROVAL_PENDING")
+
+        // v0.4 DAW tools without a connected adapter -> UNSUPPORTED
+        let noDawTrack = callTool("get_track_detail", ["track_index": 1])
+        XCTAssertEqual(noDawTrack.result["isError"] as? Bool, true)
+        XCTAssertEqual((noDawTrack.result["structuredContent"] as? [String: Any])?["error_code"] as? String, "UNSUPPORTED")
+        let noDawMidi = callTool("get_midi_notes", ["track_index": 1])
+        XCTAssertEqual(noDawMidi.result["isError"] as? Bool, true)
+        XCTAssertEqual((noDawMidi.result["structuredContent"] as? [String: Any])?["error_code"] as? String, "UNSUPPORTED")
+        let sessNoDaw = callTool("get_session", [:])
+        XCTAssertEqual(sessNoDaw.payload["detail"] as? String, "summary")
+        XCTAssertTrue(sessNoDaw.payload["daw"] is NSNull)
 
         // unknown tool
         let unknownTool = callTool("drop_the_bass", [:])

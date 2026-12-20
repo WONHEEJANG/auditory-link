@@ -13,7 +13,8 @@ macOS 메뉴 막대 앱 + 로컬 MCP 서버. 기존 AI 에이전트에게 DAW의
 ## 지켜야 할 것
 - **보수적 안전 기본값**: 승인 없는 원음 전송 0건, 30초 TTL, 기본 거절, 세션/출력 장치/표본화율 변경 시 이전 구간 폐기(STALE_RANGE), 마이크로 자동 대체 금지.
 - 측정·분석 수치는 관측 사실만 반환한다(원인 추정·추측 금지). dBFS 계산은 테스트로 검증(`QA-03` −6.02 dB).
-- 프로토콜 계약(`version`, `request_id`, 오류 코드, MCP 툴 6개 이름/스키마)을 바꾸면 `docs/PRD-v1.1.md`·`docs/VERIFICATION.md`·테스트를 함께 갱신한다.
+- 프로토콜 계약(`version`, `request_id`, 오류 코드, MCP 툴 8개 이름/스키마)을 바꾸면 `docs/PRD-v1.1.md`·`docs/VERIFICATION.md`·테스트를 함께 갱신한다.
+- v0.4 DAW 어댑터(`DAWReaper.swift`·`DAWAbleton.swift`·`DAWLogic.swift`·`DAWPTSL.swift`·`DAWManager.swift`)는 읽기 전용 로컬 파서/브리지다. 어댑터 미연결 시 별칭 전용(`Main Mix`)과 원음 승인·쿨다운·0600·fail-closed 계약을 깨지 않는다. `.github/workflows/ci.yml`은 GitHub App `workflows` 권한이 없어 이 워크스페이스 토큰으로 수정할 수 없다.
 - 테스트를 약화시켜 통과시키지 않는다. 수정마다 재현 테스트를 추가한다.
 - 비밀값(토큰·PIN)을 코드/로그/커밋에 넣지 않는다. `endpoint.json`·토큰 파일 권한(0600) 유지.
 - 긴 작업 전 `docs/agent/DONE.example.md`를 복사해 검증 가능한 완료 조건을 먼저 적고, 30분마다 PROGRESS를 남긴다.

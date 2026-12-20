@@ -22,6 +22,8 @@ public final class AuditoryLinkServer {
     /// SEC-01/02/05 (v0.2): registered recipient aliases + default-deny option for unknown aliases.
     public var recipients: RecipientRegistry
     public var includeConsentKeyInEndpoint: Bool
+    /// v0.4: DAW adapter/auto-detection manager (REAPER / Ableton / Logic / Pro Tools PTSL).
+    public let dawManager: DAWManager
     /// Policy wall clock (approval TTL / cooldown). Injectable for tests.
     public let policyNow: () -> Date
     public private(set) var port: UInt16 = 0
@@ -46,10 +48,12 @@ public final class AuditoryLinkServer {
                 policyCooldown: TimeInterval = Double(ALApprovalCooldownSeconds),
                 policyNow: @escaping () -> Date = Date.init,
                 clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime },
-                recipientRegistry: RecipientRegistry? = nil) throws {
+                recipientRegistry: RecipientRegistry? = nil,
+                dawManager: DAWManager? = nil) throws {
         self.homeDirectory = homeDirectory
         try EndpointStore.ensureDirectory(homeDirectory)
         self.recipients = recipientRegistry ?? RecipientRegistry.load(home: homeDirectory)
+        self.dawManager = dawManager ?? DAWManager.fromEnvironment(homeDirectory: homeDirectory)
         self.engine = SessionEngine(clock: clock)
         self.policyNow = policyNow
         self.policy = PolicyManager(ttl: policyTTL, cooldown: policyCooldown)
@@ -174,6 +178,12 @@ public final class AuditoryLinkServer {
                 return jsonResponse(200, capabilitiesJSON(requestId: requestId, recipient: recipient), requestId)
             case ("GET", "/v1/session"):
                 return jsonResponse(200, try sessionJSON(requestId: requestId), requestId)
+            case ("POST", "/v1/session"):
+                return jsonResponse(200, try handleSessionPost(req, requestId: requestId), requestId)
+            case ("POST", "/v1/track"):
+                return jsonResponse(200, try handleTrackDetail(req, requestId: requestId, recipient: recipient), requestId)
+            case ("POST", "/v1/midi"):
+                return jsonResponse(200, try handleMIDINotes(req, requestId: requestId, recipient: recipient), requestId)
             case ("POST", "/v1/measure"):
                 return jsonResponse(200, try handleMeasure(req, requestId: requestId, recipient: recipient), requestId)
             case ("POST", "/v1/audio"):
@@ -186,7 +196,7 @@ public final class AuditoryLinkServer {
             case ("POST", "/v1/consent/respond"):
                 return try handleConsentRespond(req, requestId: requestId)
             default:
-                let knownPaths = ["/v1/capabilities", "/v1/session", "/v1/measure", "/v1/audio", "/v1/spectrogram", "/v1/stop", "/v1/consent/respond"]
+                let knownPaths = ["/v1/capabilities", "/v1/session", "/v1/track", "/v1/midi", "/v1/measure", "/v1/audio", "/v1/spectrogram", "/v1/stop", "/v1/consent/respond"]
                 if knownPaths.contains(req.path) {
                     throw ALError(.badRequest, "이 경로는 \(req.method) 메서드를 지원하지 않습니다.")
                 }
@@ -322,7 +332,7 @@ public final class AuditoryLinkServer {
                 "db_range": [Int(SpectrogramRenderer.minDb), Int(SpectrogramRenderer.maxDb)],
                 "requires_approval": false
             ],
-            "session_adapter": DAWSupport.capabilitiesJSON,
+            "session_adapter": dawManager.capabilitiesJSON(),
             "client": [
                 "recipient": recipient,
                 "registered": recipients.isRegistered(recipient),
@@ -335,13 +345,14 @@ public final class AuditoryLinkServer {
         return obj
     }
 
-    private func sessionJSON(requestId: String) throws -> [String: Any] {
+    private func sessionJSON(requestId: String, detail: String = "summary", trackFilter: [String]? = nil) throws -> [String: Any] {
         let snap = engine.stateSnapshot()
         stateLock.lock()
         let source = currentSource
         let state = captureState
         stateLock.unlock()
-        let tracks = DAWSupport.currentTracks()
+        let eval = dawManager.evaluate()
+        let caps = dawManager.capabilitiesJSON(from: eval)
         let transportObj: [String: Any] = [
             "state": snap.transport.rawValue,
             "playing": snap.transport == .playing,
@@ -349,24 +360,199 @@ public final class AuditoryLinkServer {
             "pass_opened_at": snap.passOpenedAt.map { alISO8601($0) } ?? NSNull(),
             "last_audio_at": snap.lastAudioAt.map { alISO8601($0) } ?? NSNull()
         ]
-        let trackObjects: [[String: Any]] = tracks.map { t in
-            ["alias": t.alias, "type": t.type, "signal_available": t.signalAvailable]
-        }
-        let obj: [String: Any] = [
+        var obj: [String: Any] = [
             "version": ALVersion,
             "request_id": requestId,
+            "detail": detail,
             "session_id": snap.sessionId,
             "snapshot_id": snap.snapshotId,
             "observed_at": alISO8601(Date()),
             "transport": transportObj,
-            "tracks": trackObjects,
-            "track_count": tracks.count,
             "source": sourceJSON(source),
             "capture_state": state.rawValue,
             "buffer": ["available_ms": snap.availableFrames / ALFramesPerMs, "max_duration_ms": ALMaxBufferSeconds * 1000],
-            "session_adapter": DAWSupport.capabilitiesJSON,
-            "notes": "DAW 세션 어댑터가 연결되지 않아 트랙 정보는 오디오 출력 기준 별칭만 제공합니다. 실제 트랙 이름과 파일 경로는 전달하지 않습니다."
+            "session_adapter": caps
         ]
+        if let session = eval.session {
+            let filtered = session.filteredTracks(trackFilter: trackFilter)
+            obj["tracks"] = filtered.map { $0.jsonObject(detail: detail) }
+            obj["track_count"] = filtered.count
+            obj["daw_track_count"] = session.tracks.count
+            obj["daw"] = session.dawJSONObject(detail: detail, trackFilter: trackFilter)
+            obj["notes"] = "DAW 어댑터(\(session.adapterId)) 연결됨 — 트랙 이름·플러그인·라우팅·클립·MIDI 노트는 로컬 프로젝트 데이터에서 읽습니다. 플러그인/센드/클립 전체는 detail=\"full\", 트랙별 플러그인 파라미터·오토메이션 포인트는 get_track_detail, MIDI 노트는 get_midi_notes를 사용하세요."
+        } else {
+            let tracks = DAWSupport.currentTracks()
+            let trackObjects: [[String: Any]] = tracks.map { t in
+                ["alias": t.alias, "type": t.type, "signal_available": t.signalAvailable]
+            }
+            obj["tracks"] = trackObjects
+            obj["track_count"] = tracks.count
+            obj["daw"] = NSNull()
+            obj["notes"] = "DAW 세션 어댑터가 연결되지 않아 트랙 정보는 오디오 출력 기준 별칭만 제공합니다. 프로젝트 파일 또는 DAW 브리지를 설정하면 세션 전역·트랙·플러그인·MIDI 데이터를 제공합니다."
+        }
+        return obj
+    }
+
+    private func handleSessionPost(_ req: HTTPRequest, requestId: String) throws -> [String: Any] {
+        let body = try parseBody(req.body)
+        let detail = try parseDetailValue(body["detail"])
+        let rawFilter: Any? = body["track_ids"] != nil ? body["track_ids"] : body["tracks"]
+        let filter = stringArrayValue(rawFilter)
+        return try sessionJSON(requestId: requestId, detail: detail, trackFilter: filter)
+    }
+
+    private func parseDetailValue(_ any: Any?) throws -> String {
+        guard let raw = any, !(raw is NSNull) else { return "summary" }
+        guard let s = raw as? String, s == "summary" || s == "full" else {
+            throw ALError(.badRequest, "detail은 \"summary\" 또는 \"full\"이어야 합니다.")
+        }
+        return s
+    }
+
+    private func stringArrayValue(_ any: Any?) -> [String]? {
+        guard let raw = any, !(raw is NSNull) else { return nil }
+        if let arr = raw as? [Any] {
+            return arr.compactMap { item -> String? in
+                if let s = item as? String { return s }
+                if let n = item as? NSNumber { return n.stringValue }
+                return nil
+            }
+        }
+        if let s = raw as? String { return [s] }
+        return nil
+    }
+
+    private func doubleValue(_ any: Any?) -> Double? {
+        guard let raw = any, !(raw is NSNull) else { return nil }
+        if let n = raw as? NSNumber { return n.doubleValue }
+        if let s = raw as? String { return Double(s) }
+        return nil
+    }
+
+    private func findTrack(in session: DAWSession, body: [String: Any]) -> DAWTrack? {
+        if let rawId = body["track_id"], !(rawId is NSNull) {
+            if let s = rawId as? String, !s.isEmpty {
+                if let t = session.tracks.first(where: { $0.id == s }) { return t }
+                if let n = Int(s), let t = session.tracks.first(where: { $0.index == n }) { return t }
+            }
+            if let n = intValue(rawId), let t = session.tracks.first(where: { $0.index == n }) { return t }
+            return nil
+        }
+        if let rawIndex = body["track_index"], !(rawIndex is NSNull) {
+            if let n = intValue(rawIndex), let t = session.tracks.first(where: { $0.index == n }) { return t }
+            return nil
+        }
+        if let rawName = body["track_name"] as? String, !rawName.isEmpty {
+            let lower = rawName.lowercased()
+            return session.tracks.first { $0.name.lowercased() == lower || $0.alias.lowercased() == lower }
+        }
+        return nil
+    }
+
+    private func filteredNotes(track: DAWTrack, clipId: String?, startBeat: Double?, endBeat: Double?) -> [DAWNote] {
+        var notes = track.allNotes()
+        if let cid = clipId, !cid.isEmpty {
+            notes = notes.filter { $0.clipId == cid || ($0.clipName ?? "").lowercased() == cid.lowercased() }
+        }
+        if let sb = startBeat {
+            notes = notes.filter { ($0.startBeat + $0.durationBeats) > sb }
+        }
+        if let eb = endBeat {
+            notes = notes.filter { $0.startBeat < eb }
+        }
+        return notes
+    }
+
+    private func unsupportedDAWError(_ eval: DAWManagerResult) -> ALError {
+        return ALError(.unsupported, "DAW 세션 어댑터가 연결되지 않아 이 데이터를 제공할 수 없습니다. 프로젝트 파일(.rpp/.als/.logicx) 또는 DAW 브리지(REAPER Web Remote·AbletonOSC·PTSL)를 설정하세요.", details: ["reason": "no_daw_adapter", "adapters": eval.probes.map { ["id": $0.id, "state": $0.state] }])
+    }
+
+    private func handleTrackDetail(_ req: HTTPRequest, requestId: String, recipient: String) throws -> [String: Any] {
+        let body = try parseBody(req.body)
+        let eval = dawManager.evaluate()
+        guard let session = eval.session else { throw unsupportedDAWError(eval) }
+        guard body["track_id"] != nil || body["track_index"] != nil || body["track_name"] != nil else {
+            throw ALError(.badRequest, "track_id, track_index(1부터), track_name 중 하나가 필요합니다.")
+        }
+        guard let track = findTrack(in: session, body: body) else {
+            throw ALError(.notFound, "해당 트랙을 찾을 수 없습니다.", details: [
+                "available_tracks": session.tracks.map { ["id": $0.id, "index": $0.index, "name": $0.name] },
+                "session_id": session.adapterId
+            ])
+        }
+        let includeNotes = (body["include_notes"] as? Bool) ?? false
+        let noteLimit = max(1, min(5000, intValue(body["note_limit"]) ?? 500))
+        let startBeat = doubleValue(body["start_beat"])
+        let endBeat = doubleValue(body["end_beat"])
+        let maxPoints = max(0, min(2000, intValue(body["max_automation_points"]) ?? 200))
+        var trackJSON = track.jsonObject(detail: "full", includeAutomationPoints: true, maxAutomationPoints: maxPoints)
+        let notes = filteredNotes(track: track, clipId: body["clip_id"] as? String, startBeat: startBeat, endBeat: endBeat)
+        trackJSON["midi_note_count"] = notes.count
+        if includeNotes {
+            let capped = Array(notes.prefix(noteLimit))
+            let nextNoteOffset: Any = notes.count > capped.count ? capped.count : NSNull()
+            trackJSON["notes_columns"] = ["pitch", "velocity", "startBeat", "durationBeats", "channel"]
+            trackJSON["notes"] = capped.map { $0.arrayValue }
+            trackJSON["notes_returned"] = capped.count
+            trackJSON["notes_has_more"] = notes.count > capped.count
+            trackJSON["notes_next_offset"] = nextNoteOffset
+        }
+        audit.log(event: "request", tool: "get_track_detail", recipient: recipient, requestId: requestId, result: "ok")
+        var obj: [String: Any] = [
+            "version": ALVersion,
+            "request_id": requestId,
+            "adapter": session.adapterId,
+            "daw_name": session.dawName,
+            "track": trackJSON,
+            "track_count": session.tracks.count
+        ]
+        obj["project_name"] = session.projectName ?? NSNull()
+        return obj
+    }
+
+    private func handleMIDINotes(_ req: HTTPRequest, requestId: String, recipient: String) throws -> [String: Any] {
+        let body = try parseBody(req.body)
+        let eval = dawManager.evaluate()
+        guard let session = eval.session else { throw unsupportedDAWError(eval) }
+        guard body["track_id"] != nil || body["track_index"] != nil || body["track_name"] != nil else {
+            throw ALError(.badRequest, "track_id, track_index(1부터), track_name 중 하나가 필요합니다.")
+        }
+        guard let track = findTrack(in: session, body: body) else {
+            throw ALError(.notFound, "해당 트랙을 찾을 수 없습니다.", details: [
+                "available_tracks": session.tracks.map { ["id": $0.id, "index": $0.index, "name": $0.name] }
+            ])
+        }
+        let clipId = body["clip_id"] as? String
+        let startBeat = doubleValue(body["start_beat"])
+        let endBeat = doubleValue(body["end_beat"])
+        let offset = max(0, intValue(body["offset"]) ?? 0)
+        let limit = max(1, min(5000, intValue(body["limit"]) ?? 1000))
+        let all = filteredNotes(track: track, clipId: clipId, startBeat: startBeat, endBeat: endBeat)
+        let startIndex = min(offset, all.count)
+        let slice = Array(all.dropFirst(startIndex).prefix(limit))
+        let hasMore = startIndex + slice.count < all.count
+        let nextOffset: Any = hasMore ? startIndex + slice.count : NSNull()
+        audit.log(event: "request", tool: "get_midi_notes", recipient: recipient, requestId: requestId, result: "ok")
+        var obj: [String: Any] = [
+            "version": ALVersion,
+            "request_id": requestId,
+            "adapter": session.adapterId,
+            "daw_name": session.dawName,
+            "track": ["id": track.id, "index": track.index, "name": track.name, "type": track.type, "alias": track.alias] as [String: Any],
+            "clip_count": track.clips.count,
+            "total_notes": track.midiNoteCount,
+            "matched_notes": all.count,
+            "offset": offset,
+            "limit": limit,
+            "returned": slice.count,
+            "has_more": hasMore,
+            "next_offset": nextOffset,
+            "columns": ["pitch", "velocity", "startBeat", "durationBeats", "channel"],
+            "notes": slice.map { $0.arrayValue }
+        ]
+        obj["clip_id"] = clipId ?? NSNull()
+        if let sb = startBeat { obj["start_beat"] = sb }
+        if let eb = endBeat { obj["end_beat"] = eb }
         return obj
     }
 
