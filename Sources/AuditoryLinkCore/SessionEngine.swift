@@ -316,6 +316,9 @@ public final class SessionEngine {
         let now = explicitTime ?? clock()
         if transport == .stopped, let sAt = stoppedAt, now - sAt > ALDiscardAfterStopSeconds {
             discardBufferLocked()
+            lock.unlock()
+            onEpochChanged?()
+            lock.lock()
         }
         if !capturing {
             lock.unlock()
@@ -366,6 +369,9 @@ public final class SessionEngine {
         let now = explicitTime ?? clock()
         if transport == .stopped, let sAt = stoppedAt, now - sAt > ALDiscardAfterStopSeconds {
             discardBufferLocked()
+            lock.unlock()
+            onEpochChanged?()
+            lock.lock()
         }
         guard let rec = ranges[rangeId] else {
             throw ALError(.staleRange, "유효하지 않거나 만료된 range_id입니다. measure_range로 새 구간을 만드세요.", details: ["reason": "unknown_or_expired", "session_id": sessionId, "pass_id": passId])

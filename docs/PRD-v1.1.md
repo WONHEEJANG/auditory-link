@@ -16,7 +16,7 @@
 | 7 | 재생 회차(pass) 감지 | 탐색·루프·재시작마다 새 회차 | v0.1은 오디오 휴리스틱: **무음 1초↑ = 정지**(뒤쪽 무음 trim, 정지 중 버퍼는 60초간 측정 가능), 새 재생·소스/세션 변경·중지 시 새 pass + epoch 증가로 이전 `range_id` 전부 `STALE_RANGE`. 무간격 탐색·루프는 v0.2 DAW 어댑터에서 | `FR-05`·`FR-10`·`FR-11` |
 | 8 | 오류 코드 | 7개 | `+ BAD_REQUEST(400)`, `UNAUTHORIZED(401)`, `NOT_FOUND(404)`, `INTERNAL(500)`, (MCP 로컬) `APP_NOT_RUNNING` | 구현 |
 | 9 | 감사 로그 | 시각·수신처·요청 ID·도구·길이·결과, 7일 | 필드 확정: `ts, event, tool, recipient, request_id, duration_ms, result, reason, error_code` — 원음·측정값·메시지·파일명 없음. 0600, 7일 경과 시 기동/기록 시점에 삭제 | `SEC-05` |
-| 10 | 스펙트로그램 | (없음) | **파생 시각화**로 분류 — 원음 1회 승인 불요, "측정값 + 스펙트로그램 + 별칭 / 원음 매회 승인"이 기본 공유 범위. 1024×256 PNG, 로그 주파수 30 Hz~24 kHz, −96~0 dBFS, 모노 합산(0.5L+0.5R) | 검토 메모 ① |
+| 10 | 스펙트로그램 | (없음) | **파생 시각화**로 분류 — 원음 1회 승인 불요, "측정값 + 스펙트로그램 + 별칭 / 원음 매회 승인"이 기본 공유 범위. 1024×256 PNG, 로그 주파수 30 Hz~24 kHz, −96~0 dBFS, 모노 합산(0.5L+0.5R). 1 kHz 사인 1초 구간 실측 PNG 12.4 KB(base64 16.5 KB) — 목표 50 KB 이하 충족 | 검토 메모 ① |
 | 11 | 요금제 | 미정 | 힌트: **개인 무료 / 팀·스튜디오 유료 / 엔터프라이즈**(§6) | 사업 모델 |
 | 12 | 어댑터 | Pro Tools PTSL | v0.1은 `DAWSessionProvider` 프로토콜 + Pro Tools PTSL·Logic 스텁(`isConnected=false`). v0.2에서 PTSL 실연결 | 로드맵 |
 
@@ -97,6 +97,8 @@ resolve(ap, allow, now) ─ allow && now ≤ expiry ▶ grant(=같은 만료 시
 | QA-05 수명 | 반복 pass 10회, stop_and_clear, 60초 폐기, 승인 도중 무효화, 버퍼 밀려남 | ✅ XCTest |
 | QA-06 권한 | 허용·거절·만료·미등록 키·중복 요청·승인 후 재시도(1회성) | ✅ XCTest + CI |
 | QA-07 성능 | 8초 측정 응답 500ms 이내 목표(구현: 복사+120창 계산, 실기 미측정), 무음 중 녹음 중단 0건(정지 시 append 안 함) | △ 실기 벤치 필요 |
+
+**CI 검증 결과(2026-12-20, macos-15 · Swift 6.1.2 · Xcode 16.4)**: `swift build` ✓ · `swift test` **54개 0 실패** ✓ · release 앱 번들(ad-hoc 서명, 1.6 MB, zip 524 KB) ✓ · 합성 WAV 헤드리스 E2E(실제 `AuditoryLink` 바이너리 + 실제 `auditory-link-mcp` stdio 프로세스) ✓. QA-01·02·07의 실기 항목(Core Audio 탭 라이브 캡처)은 맥북 잠금 화면으로 중단되어 미검증.
 
 ## 6. 요금제 힌트 (변경 추가)
 

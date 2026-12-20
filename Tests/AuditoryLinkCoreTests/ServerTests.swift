@@ -444,4 +444,73 @@ final class ServerTests: XCTestCase {
         let aliceSpec = await httpCall(server: server, method: "POST", path: "/v1/spectrogram", body: ["session_id": sid, "range_id": r1], recipient: "alice")
         XCTAssertEqual(aliceSpec.status, 200)
     }
+
+    func testGetAudioDefaultsToFourSecondsAndClampsToRange() async throws {
+        let (server, clock, _) = try makeServer()
+        defer { server.stop() }
+        let sid = server.beginSession(source: systemSource())
+        feedSine(engine: server.engine, seconds: 5.0, startAt: 0)
+        clock.now = 5.0
+
+        // 4.5 s range without duration_ms → default min(4000, range) = 4000 ms, not truncated
+        let m1 = await httpCall(server: server, method: "POST", path: "/v1/measure", body: ["session_id": sid, "duration_ms": 4500])
+        let r1 = m1.json["range_id"] as? String ?? ""
+        let pending1 = await httpCall(server: server, method: "POST", path: "/v1/audio", body: ["session_id": sid, "range_id": r1])
+        XCTAssertEqual(errorCode(pending1.json), "APPROVAL_PENDING")
+        let ap1 = errorDetails(pending1.json)["approval_id"] as? String ?? ""
+        let allow1 = await httpCall(server: server, method: "POST", path: "/v1/consent/respond", body: ["approval_id": ap1, "decision": "allow"], extraHeaders: ["X-AuditoryLink-Consent-Key": server.consentKey])
+        XCTAssertEqual(allow1.status, 200)
+        let audio1 = await httpCall(server: server, method: "POST", path: "/v1/audio", body: ["session_id": sid, "range_id": r1])
+        XCTAssertEqual(audio1.status, 200, "\(audio1.json)")
+        XCTAssertEqual(audio1.json["duration_ms"] as? Int, 4000)
+        XCTAssertEqual(audio1.json["requested_ms"] as? Int, 4000)
+        XCTAssertEqual(audio1.json["truncated"] as? Bool, false)
+        XCTAssertEqual(audio1.json["frames"] as? Int, 192000)
+        XCTAssertEqual(audio1.json["wav_bytes"] as? Int, 44 + 192000 * 4)
+
+        // 500 ms range with explicit 750 ms → clamped to 500 ms and reported as truncated
+        let m2 = await httpCall(server: server, method: "POST", path: "/v1/measure", body: ["session_id": sid, "duration_ms": 500])
+        let r2 = m2.json["range_id"] as? String ?? ""
+        let pending2 = await httpCall(server: server, method: "POST", path: "/v1/audio", body: ["session_id": sid, "range_id": r2, "duration_ms": 750])
+        XCTAssertEqual(errorCode(pending2.json), "APPROVAL_PENDING")
+        let ap2 = errorDetails(pending2.json)["approval_id"] as? String ?? ""
+        let allow2 = await httpCall(server: server, method: "POST", path: "/v1/consent/respond", body: ["approval_id": ap2, "decision": "allow"], extraHeaders: ["X-AuditoryLink-Consent-Key": server.consentKey])
+        XCTAssertEqual(allow2.status, 200)
+        let audio2 = await httpCall(server: server, method: "POST", path: "/v1/audio", body: ["session_id": sid, "range_id": r2, "duration_ms": 750])
+        XCTAssertEqual(audio2.status, 200, "\(audio2.json)")
+        XCTAssertEqual(audio2.json["duration_ms"] as? Int, 500)
+        XCTAssertEqual(audio2.json["requested_ms"] as? Int, 750)
+        XCTAssertEqual(audio2.json["truncated"] as? Bool, true)
+        XCTAssertEqual(audio2.json["range_duration_ms"] as? Int, 500)
+        XCTAssertEqual(audio2.json["frames"] as? Int, 24000)
+    }
+
+    func testDiscardAfterSixtySecondsClearsPendingApproval() async throws {
+        let (server, clock, _) = try makeServer()
+        defer { server.stop() }
+        let sid = server.beginSession(source: systemSource())
+        feedSine(engine: server.engine, seconds: 1.0, startAt: 0)
+        clock.now = 1.0
+        let m = await httpCall(server: server, method: "POST", path: "/v1/measure", body: ["session_id": sid, "duration_ms": 500])
+        let r1 = m.json["range_id"] as? String ?? ""
+        let pending = await httpCall(server: server, method: "POST", path: "/v1/audio", body: ["session_id": sid, "range_id": r1])
+        XCTAssertEqual(errorCode(pending.json), "APPROVAL_PENDING")
+        let capBefore = await httpCall(server: server, method: "GET", path: "/v1/capabilities")
+        XCTAssertFalse(capBefore.json["pending_approval"] is NSNull)
+
+        // Silence → stopped at t=1.0; then time passes past the 60 s retention window.
+        feedSilence(engine: server.engine, seconds: 1.2, startAt: 1.0)
+        clock.now = 62.5
+        let stale = await httpCall(server: server, method: "POST", path: "/v1/audio", body: ["session_id": sid, "range_id": r1])
+        XCTAssertEqual(stale.status, 410)
+        XCTAssertEqual(errorCode(stale.json), "STALE_RANGE")
+
+        // The stale pending approval was cancelled along with the discarded pass.
+        let capAfter = await httpCall(server: server, method: "GET", path: "/v1/capabilities")
+        XCTAssertTrue(capAfter.json["pending_approval"] is NSNull)
+        let buffer = capAfter.json["buffer"] as? [String: Any] ?? [:]
+        XCTAssertEqual(buffer["available_ms"] as? Int, 0)
+        let resolve = await httpCall(server: server, method: "POST", path: "/v1/consent/respond", body: ["approval_id": "ap1", "decision": "allow"], extraHeaders: ["X-AuditoryLink-Consent-Key": server.consentKey])
+        XCTAssertEqual(resolve.status, 404, "pending approval no longer exists after discard")
+    }
 }

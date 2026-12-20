@@ -167,12 +167,14 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 - **수신처 토큰 분리 없음**: 토큰은 설치 단위 1개이며, 수신처 구분은 헤더 별칭 기준입니다(수신처별 토큰·등록 UI는 v0.2).
 - **App Sandbox 미적용**, Core Audio 콜백에서 배열 할당(실시간 오디오 스레드 최적화는 v0.2).
 - **스펙트로그램은 원음 승인 없이 제공**(파생 시각화, 모노 합산 0.5L+0.5R). 민감 정책에서는 별도 차단이 필요할 수 있습니다.
-- **Live 검증 범위**: 단위·HTTP·MCP 통합 테스트와 합성 WAV(`AUDITORY_LINK_TEST_WAV`) 기반 헤드리스 E2E로 검증합니다. 실제 Core Audio 탭의 라이브 캡처는 실기 Mac(DAW 재생)에서 확인이 필요합니다.
+- **Live 검증 범위**: 단위·HTTP·MCP 통합 테스트와 합성 WAV(`AUDITORY_LINK_TEST_WAV`) 기반 헤드리스 E2E로 검증합니다(CI 통과). 실제 Core Audio 탭의 라이브 캡처는 아직 실기 Mac에서 확인하지 못했습니다 — 2026-12-20 원격 데스크톱(Chrome Remote Desktop)으로 원희 님 맥북에 연결했으나 맥이 잠금 화면(Touch ID/암호 입력) 상태여서 멈췄습니다. 맥에서 `open dist/AuditoryLink.app` 실행 → 시스템 오디오 녹음 권한 허용 → DAW 재생 후 `get_capabilities`/`measure_range`로 확인하면 됩니다.
 
-## 테스트 · CI
+## 테스트 · CI (2026-12-20 검증됨)
 
+- 다운로드: [GitHub Release v0.1.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.1.0) — `AuditoryLink-0.1.0-macOS.zip` (523 KB, .app 1.6 MB, ad-hoc 서명)
+- CI: `.github/workflows/ci.yml`, **macos-15** (macOS 15.8.3 · Swift 6.1.2 · Xcode 16.4). 최신 통과 run: [Actions](https://github.com/WONHEEJANG/auditory-link/actions) — `swift build` → `swift test`(XCTest **54개 0 실패**, 약 26초) → `scripts/make-app.sh`(release 번들 + zip 아티팩트 업로드) → `scripts/ci-selftest.sh` → 아티팩트 `AuditoryLink-0.1.0-macOS`.
 - `swift test` — 50여 개 XCTest: 링 버퍼(30초/프레임 상한), QA-03 피크·RMS 정확도(왼쪽 0 dB, 오른쪽 −6.02 dB ±0.2), 완전 무음 null, WAV 헤더·8초 384,000프레임, 스펙트로그램 PNG(1024×256·크기·결정성), pass 변경·60초 폐기·버퍼 밀려남 `STALE_RANGE`, 승인 TTL·단일성·거절 유지, 감사 로그 필드·7일 보존, endpoint 0600 권한, 토큰 401, 프로세스 스폰 MCP stdio E2E.
-- GitHub Actions(`.github/workflows/ci.yml`, `macos-15`): `swift build` → `swift test` → `scripts/make-app.sh`(release .app + zip 아티팩트 업로드) → `scripts/ci-selftest.sh`(실제 앱 바이너리를 `AUDITORY_LINK_HEADLESS=1 AUDITORY_LINK_TEST_WAV=… AUDITORY_LINK_TEST_MODE=1`로 띄우고 실제 `auditory-link-mcp` 프로세스를 `scripts/ci_driver.py`가 몰아 전 흐름을 assert).
+- 헤드리스 E2E(`ci-selftest.sh` + `ci_driver.py`): 실제 `AuditoryLink` 바이너리를 `AUDITORY_LINK_HEADLESS=1 AUDITORY_LINK_TEST_WAV=3초WAV AUDITORY_LINK_TEST_MODE=1`로 띄우고 실제 `auditory-link-mcp` 프로세스를 stdio로 몰아 확인 — 승인 전 `APPROVAL_PENDING` → 허용 후 WAV 192,044 B(48,000프레임, R이 L보다 −6.02 dB) → 1회성 재요청 `APPROVAL_PENDING` → 거절 `POLICY_DENIED` → 스펙트로그램 PNG 1024×256 **12,406 B** → 9000 ms `TOO_LARGE` → `stop_and_clear` 후 `NO_SIGNAL`/`STALE_RANGE`. (macOS로 경로 조정: `runs-on: macos-14`는 이 환경에서 미지원 · `macos-14-arm64-us-default` 오류로 `macos-15` 사용)
 
 ```bash
 # 로컬에서 같은 헤드리스 E2E 실행 (macOS)
