@@ -65,7 +65,7 @@ public final class URLSessionTransport: HTTPTransport {
 /// loopback HTTP API using the per-install token from endpoint.json.
 public final class MCPEngine {
     public static let serverName = "auditory-link"
-    public static let serverVersion = "0.1.0"
+    public static let serverVersion = "0.2.0"
     public static let supportedProtocolVersions = ["2024-11-05", "2025-03-26", "2025-06-18"]
     public static let latestProtocolVersion = "2025-06-18"
 

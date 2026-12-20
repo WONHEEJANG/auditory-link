@@ -96,7 +96,7 @@ final class MCPEngineUnitTests: XCTestCase {
         XCTAssertEqual(result["isError"] as? Bool, true)
         let sc = result["structuredContent"] as? [String: Any] ?? [:]
         XCTAssertEqual(sc["error_code"] as? String, "APP_NOT_RUNNING")
-        XCTAssertEqual(sc["version"] as? String, "0.1")
+        XCTAssertEqual(sc["version"] as? String, "0.2")
     }
 
     func testUnknownMethodAndNotificationHandling() {
@@ -202,7 +202,7 @@ final class MCPIntegrationTests: XCTestCase {
         // get_capabilities
         let cap = callTool("get_capabilities")
         XCTAssertEqual(cap.result["isError"] as? Bool, false)
-        XCTAssertEqual(cap.payload["version"] as? String, "0.1")
+        XCTAssertEqual(cap.payload["version"] as? String, "0.2")
         XCTAssertEqual(cap.payload["state"] as? String, "capturing")
         let audioCap = cap.payload["audio"] as? [String: Any] ?? [:]
         XCTAssertEqual(audioCap["policy"] as? String, "approval_required")

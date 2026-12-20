@@ -17,7 +17,7 @@ final class ConsentWindowController {
         guard let app = app else { return }
         let view = ConsentView(app: app, approval: pending)
         let hosting = NSHostingView(rootView: view)
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 252), styleMask: [.titled], backing: .buffered, defer: false)
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 288), styleMask: [.titled], backing: .buffered, defer: false)
         w.title = "Auditory Link — 원음 전송 승인"
         w.contentView = hosting
         w.isReleasedWhenClosed = false
@@ -42,14 +42,27 @@ struct ConsentView: View {
     var body: some View {
         TimelineView(.periodic(from: Date(), by: 0.5)) { context in
             let remaining = approval.remainingSeconds(now: context.date)
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(Color(red: 1.0, green: 0.78, blue: 0.35))
+                    Text("수신처 \(approval.request.recipient)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(Color(red: 1.0, green: 0.78, blue: 0.35))
+                    Spacer()
+                    Text("남은 시간 \(remaining)초")
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundColor(remaining <= 5 ? Color(red: 1.0, green: 0.42, blue: 0.42) : .white.opacity(0.85))
+                }
                 Text("\(approval.request.recipient)에 최근 \(prettyDuration(approval.request.durationMs))를 한 번 보낼까요?")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundColor(.white)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("메인 믹스 · 스테레오 · 세션 \(approval.request.sessionId) · 구간 \(approval.request.rangeId)")
-                    .font(.system(size: 12))
+                Text("요청 도구 get_audio · 메인 믹스 · 스테레오 · 세션 \(approval.request.sessionId) · 구간 \(approval.request.rangeId) · 길이 \(approval.request.durationMs) ms")
+                    .font(.system(size: 11.5, design: .monospaced))
                     .foregroundColor(.white.opacity(0.8))
+                    .fixedSize(horizontal: false, vertical: true)
                 Text("전송 후에는 상대 서비스가 데이터를 보관할 수 있습니다. 거절이 기본 선택이며 \(remaining)초 후 요청이 만료됩니다.")
                     .font(.system(size: 11))
                     .foregroundColor(.white.opacity(0.62))
@@ -71,7 +84,7 @@ struct ConsentView: View {
                 .controlSize(.large)
             }
             .padding(20)
-            .frame(width: 460, height: 252, alignment: .topLeading)
+            .frame(width: 480, height: 288, alignment: .topLeading)
             .background(Color(red: 0.075, green: 0.08, blue: 0.10))
         }
         .preferredColorScheme(.dark)

@@ -37,7 +37,7 @@ mcp_bin = sys.argv[2]
 with open(endpoint_path) as f:
     ep = json.load(f)
 base = "http://%s:%d" % (ep["host"], ep["port"])
-check(ep.get("version") == "0.1", "endpoint.json version 0.1")
+check(ep.get("version") == "0.2", "endpoint.json version 0.2")
 check(len(ep.get("token", "")) >= 40, "endpoint.json carries a per-install token")
 check(ep.get("consentKey") is not None, "endpoint.json has test-mode consent key")
 
@@ -142,7 +142,7 @@ check(tool_names == expected_tools, "tools/list has 6 tools: %s" % tool_names)
 
 # get_capabilities
 res, capm = tool("get_capabilities")
-check(res.get("isError") is False and capm.get("version") == "0.1", "get_capabilities ok, version 0.1")
+check(res.get("isError") is False and capm.get("version") == "0.2", "get_capabilities ok, version 0.2")
 check(capm.get("state") == "capturing", "get_capabilities state capturing")
 check(capm["audio"]["policy"] == "approval_required" and capm["audio"]["max_duration_ms"] == 8000,
       "audio policy approval_required, max 8000 ms")

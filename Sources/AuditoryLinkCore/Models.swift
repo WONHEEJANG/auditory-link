@@ -1,8 +1,8 @@
 import Foundation
 
-// MARK: - Protocol constants (Auditory Link v0.1)
+// MARK: - Protocol constants (Auditory Link v0.2)
 
-public let ALVersion = "0.1"
+public let ALVersion = "0.2"
 public let ALSampleRate = 48000
 public let ALChannels = 2
 public let ALWindowMs = 250
@@ -35,12 +35,13 @@ public enum ALErrorCode: String {
     case notFound = "NOT_FOUND"
     case internalError = "INTERNAL"
     case appNotRunning = "APP_NOT_RUNNING"
+    case recipientNotRegistered = "RECIPIENT_NOT_REGISTERED"
 
     public var httpStatus: Int {
         switch self {
         case .badRequest: return 400
         case .unauthorized: return 401
-        case .policyDenied: return 403
+        case .policyDenied, .recipientNotRegistered: return 403
         case .notFound: return 404
         case .noSignal, .notEnoughAudio, .approvalPending: return 409
         case .staleRange: return 410

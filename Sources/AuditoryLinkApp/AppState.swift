@@ -64,12 +64,15 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// v0.2: the menu bar icon reflects the live state — approval pending (hand), playing (waveform),
+    /// no signal (waveform.path), permission needed / error (warning), stopped (slashed waveform).
     var menuBarSymbol: String {
+        if approval != nil { return "hand.raised.fill" }
         switch displayState {
-        case .capturing: return "waveform"
+        case .capturing: return transport == "playing" ? "waveform" : "waveform.path"
         case .waitingPermission: return "exclamationmark.triangle"
         case .stopped: return "waveform.slash"
-        case .starting: return "waveform"
+        case .starting: return "hourglass"
         case .error: return "exclamationmark.triangle"
         }
     }

@@ -19,6 +19,8 @@ public final class AuditoryLinkServer {
     public let audit: AuditLog
     public let token: String
     public let consentKey: String
+    /// SEC-01/02/05 (v0.2): registered recipient aliases + default-deny option for unknown aliases.
+    public var recipients: RecipientRegistry
     public var includeConsentKeyInEndpoint: Bool
     public private(set) var port: UInt16 = 0
     public private(set) var captureState: CaptureState = .stopped
@@ -39,9 +41,11 @@ public final class AuditoryLinkServer {
     public init(homeDirectory: URL = EndpointStore.defaultHomeDirectory(),
                 token: String? = nil,
                 policyTTL: TimeInterval = Double(ALApprovalTTLSeconds),
-                clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }) throws {
+                clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime },
+                recipientRegistry: RecipientRegistry? = nil) throws {
         self.homeDirectory = homeDirectory
         try EndpointStore.ensureDirectory(homeDirectory)
+        self.recipients = recipientRegistry ?? RecipientRegistry.load(home: homeDirectory)
         self.engine = SessionEngine(clock: clock)
         self.policy = PolicyManager(ttl: policyTTL)
         self.audit = AuditLog(fileURL: EndpointStore.auditURL(home: homeDirectory))
@@ -114,16 +118,17 @@ public final class AuditoryLinkServer {
     }
 
     public func resolveConsent(approvalId: String, decision: ConsentDecision) -> ConsentResolveResult {
+        let pendingRecipient = policy.currentPending()?.request.recipient
         let result = policy.resolve(approvalId: approvalId, decision: decision)
         switch result {
         case .allowed(let id):
-            audit.log(event: "consent", tool: "get_audio", result: "allowed", reason: "user_approved")
+            audit.log(event: "consent", tool: "get_audio", recipient: pendingRecipient, result: "allowed", reason: "user_approved")
             onApprovalResolved?(id)
         case .denied(let id, let reason):
-            audit.log(event: "consent", tool: "get_audio", result: "denied", reason: reason)
+            audit.log(event: "consent", tool: "get_audio", recipient: pendingRecipient, result: "denied", reason: reason)
             onApprovalResolved?(id)
         case .expired(let id):
-            audit.log(event: "consent", tool: "get_audio", result: "denied", reason: "approval_expired")
+            audit.log(event: "consent", tool: "get_audio", recipient: pendingRecipient, result: "denied", reason: "approval_expired")
             onApprovalResolved?(id)
         case .unknown:
             break
@@ -152,10 +157,16 @@ public final class AuditoryLinkServer {
             }
         }
 
+        // SEC-01/02 (v0.2): optional default-deny for recipient aliases that are not registered.
+        if !recipients.isAllowed(recipient) {
+            audit.log(event: "request", tool: nil, recipient: recipient, requestId: requestId, result: "denied", reason: "recipient_not_registered", errorCode: ALErrorCode.recipientNotRegistered.rawValue)
+            return errorResponse(ALError(.recipientNotRegistered, "등록되지 않은 수신처 별칭은 허용되지 않습니다. recipients.json 또는 AUDITORY_LINK_RECIPIENTS에 이 별칭을 등록하세요.", details: ["recipient": recipient, "require_registered": recipients.requireRegistered]), requestId: requestId)
+        }
+
         do {
             switch (req.method, req.path) {
             case ("GET", "/v1/capabilities"):
-                return jsonResponse(200, capabilitiesJSON(requestId: requestId), requestId)
+                return jsonResponse(200, capabilitiesJSON(requestId: requestId, recipient: recipient), requestId)
             case ("GET", "/v1/session"):
                 return jsonResponse(200, try sessionJSON(requestId: requestId), requestId)
             case ("POST", "/v1/measure"):
@@ -216,7 +227,7 @@ public final class AuditoryLinkServer {
 
     // MARK: - Endpoints
 
-    private func capabilitiesJSON(requestId: String) -> [String: Any] {
+    private func capabilitiesJSON(requestId: String, recipient: String) -> [String: Any] {
         let snap = engine.stateSnapshot()
         stateLock.lock()
         let state = captureState
@@ -295,6 +306,12 @@ public final class AuditoryLinkServer {
                 "requires_approval": false
             ],
             "session_adapter": DAWSupport.capabilitiesJSON,
+            "client": [
+                "recipient": recipient,
+                "registered": recipients.isRegistered(recipient),
+                "require_registered": recipients.requireRegistered,
+                "registered_aliases": recipients.registered
+            ],
             "pending_approval": pendingObj
         ]
         return obj
