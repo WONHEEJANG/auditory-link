@@ -1,7 +1,7 @@
 # Auditory Link — 검증 현황 (QA-01~07)
 
-- 기준일: 2026-12-21 (v0.2 사이클, 커밋 `7f30799`)
-- CI 러너: GitHub Actions **macos-15** (macOS 15.8.3 · Swift 6.1.2 · Xcode 16.4) — [최신 통과 run](https://github.com/WONHEEJANG/auditory-link/actions/runs/50640817487)
+- 기준일: 2026-12-21 (v0.4 사이클 — 리치 DAW 세션 어댑터)
+- CI 러너: GitHub Actions **macos-15** (macOS 15.8.3 · Swift 6.1.2 · Xcode 16.4) — v0.4 코드 검증 run: [50693500358](https://github.com/WONHEEJANG/auditory-link/actions/runs/50693500358) (아래 §5·§6 참조, v0.3까지의 최신 통과 run은 [50664948639](https://github.com/WONHEEJANG/auditory-link/actions/runs/50664948639))
 - 실기(라이브) 환경: 원희 님 **MacBook Air (macOS 27.2.1, arm64, Swift 6.4.2, Xcode 26)** — Chrome Remote Desktop으로 2026-12-20 23:39~23:55 KST에 연결해 확인. 앱은 v0.1 빌드(`d931a22`)를 맥에서 `bash scripts/make-app.sh` → `open dist/AuditoryLink.app`로 실행.
 
 ## 1. QA 상태표
@@ -72,3 +72,35 @@
 | `scripts/bench-selftest.sh` (QA-07) | ✅ 100회 × 8,000 ms: p50 **3.69 ms**, p95 **5.26 ms**, p99 **6.25 ms**, max **9.84 ms**, 오류 0 |
 
 미검증: 승인 창 첫 클릭의 CRD 원격 클릭 실기 재검증(피클 검수 단계).
+
+## 5. v0.4 DAW 데이터 어댑터 검증 (2026-12-21)
+
+v0.4의 핵심은 모의/스텁이 아니라 **실제 포맷 파싱 → 통합 `DAWSession` → HTTP → MCP JSON-RPC**까지 검증하는 것이다. XCTest는 기존 70개 + v0.4 35개 = **105개**다.
+
+| 테스트 파일 | 수 | 검증 내용 |
+|---|---|---|
+| `DAWReaperTests.swift` | 8 | `.rpp` 픽스처 파싱(글로벌·마스터·마커/리전·트랙 4개·FXCHAIN VST3/AU/JS·PARMENV·VOLENV2·ITEM WAVE/MIDI `E`/`e` delta-tick 노트·AUXRECV→센드·폴더 부모/깊이), 가짜 Web Remote HTTP 응답 병합·라이브 전용 세션·연결 실패 폴백·누락/손상 진단 |
+| `DAWAbletonTests.swift` | 8 | gzip `.als` XML 픽스처 파싱(LiveSet·MainTrack Tempo/TimeSignature 인코딩·Master·4 트랙 종류·Mixer·Sends·Devices VST3/내장·AudioClip/MidiClip·KeyTracks/Notes·배열/세션 클립·AutomationEnvelopes·Locators·Transport·TimeSelection), 비압축 XML 폴백, 오류, OSC 1.0 인코딩/디코딩, 가짜 OSC로 라이브 상태 조회·병합·OSC 전용·무응답 진단·early abort |
+| `DAWLogicPTSLTests.swift` | 9 | `.logicx` 번들(ProjectInformation/MetaData/DisplayState plist) 파싱·폴더형·자리표시 폴백·오류, 가짜 Logic 프로세스 감지, PTSL 명령/응답 매핑(9개 명령)·미설정/미연결 진단·부분 실패 경고·HTTP 브리지 봉투 |
+| `DAWIntegrationTests.swift` | 10 | `AuditoryLinkServer` HTTP: capabilities 어댑터 상태·supported_data, `GET/POST /v1/session`(summary/full/track_ids/오류), `/v1/track`, `/v1/midi`(페이징·비트/클립 필터·오류·감사 로그), 미연결 UNSUPPORTED, `DAWManager` 자동 감지(REAPER Web Remote·AbletonOSC·확장자 선택), `daw.json` 로드/손상, **실제 `auditory-link-mcp` stdio 프로세스**로 8개 툴 + `get_session`/`get_track_detail`/`get_midi_notes` JSON-RPC 엔드투엔드 |
+
+### 5.1 픽스처에서 실제 파싱·검증된 DAW 데이터 항목
+
+| DAW | 픽스처 | 검증된 항목(테스트 단언) |
+|---|---|---|
+| **REAPER** | `.rpp` 텍스트 (`reaperFixtureText`, `scripts/fixtures/selftest_project.rpp`) | DAW 버전 `7.16/macOS-arm64`, TITLE, `TEMPO 120 4 4`→BPM·4/4, `SAMPLERATE 48000`, `CURSOR 42.5`→초/박, `SELECTION 10 20`·`LOOP 1`→선택/루프, `MARKER`(마커) + `MARKER` 2줄(리전 4→12s, 색 `#0000ff`), 마스터 `MASTER_VOLUME 0.5 -0.25`(−6.02 dB·팬 −0.25·색 `#8c61ff`), `MASTERFXLIST` VST3 `Master Limiter`(Acme Audio), 트랙 4개(Lead Vocal/Drums/Bass Synth/FX Bus): GUID, index, 이름, 유형(audio/instrument/bus), soloed/armed/muted, 볼륨 dB·팬, 색, `REC` 입력 라우팅(`stereo 1/2`·`all_midi_inputs`·`none`), `MAINSEND` 출력 라우팅, `FXCHAIN` 3개(VST3 `bx_digital V3`/Plugin Alliance/바이패스, VST3 `Pro-Q 4`/FabFilter/프리셋 `Program 1`/`Gain` 0–24 기본 12, JS `Volume Tool`/Cockos/slider 1.0·2.0, AU `AUSampler`/Apple/instrument), `PARMENV` 파라미터(`Bypass / bx_digital V3`·`Gain`)와 오토메이션 포인트(초·박), `VOLENV2` 레인, `AUXRECV` 역매핑 센드(Lead→Drums −6.02 dB post-fader, Lead→FX Bus 0 dB, Bass Synth→Drums −12.04 dB pre-FX), 오디오 클립 2개(이름·초/박 시작·길이·뮤트·루프·소스 파일), MIDI 클립(`Bass Line` 2s→4박·길이 8박) `E`/`e` 이벤트 3노트: `[36,100,4.0,1.0,1]`·`[48,127,5.5,1.0,2]`·`[28,51,6.5,0.5,1]`, Web Remote 응답(`TRANSPORT` playing 15.5s·`BEATPOS` beat 31·bar 8·4/4·`TRACK` 0/1/2: 이름·flags 24 muted+soloed·볼륨 0.25→−12.04 dB·팬 −0.5·피크 −60→−6.0 dB·색 `#00ff00`, 마스터 피크 −30→−3.0 dB·`GET/REPEAT 1`) 병합 후 파일 데이터 보존 |
+| **Ableton Live** | gzip `.als` (XML `alsFixtureXML`) | `Creator="Ableton Live 12.0.1"`→버전 12.0.1, `MainTrack` Mixer `Tempo` 124, `TimeSignature` Manual 201→4/4, `Volume` 0.7079→−3.0 dB, Limiter, `Transport` LoopOn/LoopStart 8/LoopEnd 24/CurrentTime 12→박+초, `TimeSelection` 4..12, `Locators` "Chorus" 16박, 트랙 4종: AudioTrack `Kick In`(Id 2, 색 `#ff0000`, Solo, 볼륨 −6.02 dB, 팬 −0.3, 입력 "Ext. In 1/2", 출력 "Master"), 활성 센드만 1개(`Reverb` 반환 트랙 −12.04 dB post-fader), 내장 `Eq8`(Gain 3.5·Frequency 1200), VST3 `PluginDevice` `FabFilter Pro-C 2`(custom "Vocal Comp", 바이패스, Threshold −18.5·Ratio 4), `AudioClip` "Kick Loop"(4박 시작·8박 길이·루프·샘플 `Samples/Kick.wav`), `AutomationEnvelope` PointeeId 16136→레인명 "Volume"·포인트 2(1.0→0.5, −63072000 초기점 제외), MidiTrack `Synth Lead`(groupId 4→parent, MIDI 입력 "Ext: All Ins", `Wavetable` custom "Lead Synth"·FilterCutoff 800, 배열 `MidiClip` "Hook" 8박 시작·4박 길이·노트 3(비활성 노트 제외: 60@8.0·60@8.5·64@9.0 dur 1.5), 세션 슬롯 `ClipSlotList` "Slot A" 1노트(67@0), Volume 레인), GroupTrack `Drums Bus`(bus), ReturnTrack `Reverb`(return, `Reverb` DecayTime 2.5). OSC: `/live/song/get/tempo` 128.5·3/4·32.5박·재생·루프 8+16·트랙명 2개·볼륨/팬/뮤트/솔로/암 응답 파싱, `.als`에 125 BPM·20박·트랙명·볼륨·뮤트 병합 시 클립/플러그인/센드 보존, OSC 전용 세션, 무응답 시 tempo 질의 1회 후 중단 |
+| **Logic Pro** | `.logicx` 번들(3개 XML plist) | `Resources/ProjectInformation.plist`(`LastSavedFrom "Logic Pro 12.0.1 (6590)"`, `VariantNames`), `Alternatives/000/MetaData.plist`(`BeatsPerMinute 110`, `SampleRate 48000`, 3/4, `NumberOfTracks 3`), `DisplayState.plist` 트랙 이름 `Vocals/Guitar/Bass`, 폴더형(`MySong/MySong.logicx`), DisplayState 없음→`Track 1..3` 자리표시+경고, MetaData 없음→`invalidFormat`, 가짜 프로세스 감지(실행+열린 `.logicx`)·미실행 진단 |
+| **Pro Tools (PTSL)** | 가짜 `PTSLTransport` + HTTP 브리지 봉투 | `GetSessionName` "Mix Song", `GetSessionSampleRate` 48000, `GetSessionLength`, `GetTransportState TS_TransportPlaying`→playing, `GetTransportArmed`, `GetPlaybackModes [PM_Normal, PM_Loop]`→loop, `GetTimelineSelection` 1.5..4.5, `GetMemoryLocations`(Verse region 0..8·Solo marker·End marker), `GetTrackList` 3트랙(Vocal audio/Keys midi/Reverb aux→bus), 명령 9개 매핑·부분 실패 경고·미설정 진단(요구사항·명령 목록·프로세스 감지)·미연결 진단·HTTP 브리지 `{response}`/`{error}` 봉투 |
+| **서버·MCP** | 실제 서버 + 실제 `auditory-link-mcp` 프로세스 | `get_capabilities.session_adapter`(daw=reaper, connected_adapter, adapters 4, supported_data 18항목, detail_tools 3), `get_session` summary 전역·트랙 요약, `detail:"full"`+`track_ids` 필터(플러그인·파라미터·센드·클립·오토메이션 요약·포인트 생략), `get_track_detail`(파라미터·오토메이션 포인트 캡·MIDI 노트), `get_midi_notes`(3노트·컬럼·페이징·박/클립 필터·오류), 미연결 시 `daw:null`/`Main Mix`/422 UNSUPPORTED, 잘못된 인자 400·없는 트랙 404, 감사 로그 `get_track_detail`/`get_midi_notes` 메타 기록, `DAWManager` 자동 감지·확장자 선택·`daw.json` 파싱/손상 |
+
+### 5.2 v0.4 CI 실행 결과 (run 50693500358 · 브랜치 `v0.4/daw-adapters`)
+
+> 상태: **CI 실행/검증 결과는 실행 완료 후 이 절과 최종 보고에 반영한다.**
+
+### 5.3 v0.4에서 실기 미검증인 항목
+
+- 실제 REAPER·Ableton Live·Logic Pro·Pro Tools 세션에 어댑터를 붙인 라이브 검증은 하지 않았다(합성 픽스처·가짜 전송 계층으로 파싱·매핑 검증).
+- Logic 바이너리 `ProjectData`(플러그인·믹서·클립·MIDI·오토메이션)는 비공개 포맷이라 미파싱.
+- Pro Tools는 실제 PTSL gRPC 연결 없이 JSON 브리지 봉투·응답 매핑만 검증.
+- REAPER Web Remote / AbletonOSC는 가짜 전송 계층으로 검증했고 실제 DAW 프로세스와의 UDP/HTTP 통신은 미검증.
