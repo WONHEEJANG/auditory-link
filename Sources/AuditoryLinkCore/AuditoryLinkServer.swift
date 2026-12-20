@@ -183,6 +183,11 @@ public final class AuditoryLinkServer {
         }
     }
 
+    private func sourceJSON(_ source: CaptureSourceInfo?) -> Any {
+        if let source = source { return source.jsonObject }
+        return NSNull()
+    }
+
     private func jsonResponse(_ status: Int, _ object: [String: Any], _ requestId: String) -> HTTPResponse {
         var obj = object
         if obj["version"] == nil { obj["version"] = ALVersion }
@@ -255,7 +260,7 @@ public final class AuditoryLinkServer {
             "state": state.rawValue,
             "capture": [
                 "active": state == .capturing,
-                "source": source?.jsonObject ?? NSNull()
+                "source": sourceJSON(source)
             ],
             "session": [
                 "session_id": snap.sessionId,
@@ -321,7 +326,7 @@ public final class AuditoryLinkServer {
             "transport": transportObj,
             "tracks": trackObjects,
             "track_count": tracks.count,
-            "source": source?.jsonObject ?? NSNull(),
+            "source": sourceJSON(source),
             "capture_state": state.rawValue,
             "buffer": ["available_ms": snap.availableFrames / ALFramesPerMs, "max_duration_ms": ALMaxBufferSeconds * 1000],
             "session_adapter": DAWSupport.capabilitiesJSON,

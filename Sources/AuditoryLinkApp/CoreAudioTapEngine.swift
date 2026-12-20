@@ -2,6 +2,7 @@ import Foundation
 import CoreAudio
 import AudioToolbox
 import AppKit
+import AuditoryLinkCore
 
 /// Core Audio process-tap capture engine (macOS 14.2+): global system output (excluding this app)
 /// by default, or a single audio process. Never falls back to the microphone (PRD FR-08).
@@ -54,12 +55,30 @@ final class CoreAudioTapEngine {
 
     func start(target: Target) {
         emit(.starting)
+        if #available(macOS 14.2, *) {
+            startAsync(target: target)
+        } else {
+            emit(.failed("Core Audio process tap API는 macOS 14.2 이상에서만 동작합니다."))
+        }
+    }
+
+    @available(macOS 14.2, *)
+    private func startAsync(target: Target) {
         ioQueue.async { [weak self] in
             self?.startLocked(target: target)
         }
     }
 
     func stop() {
+        if #available(macOS 14.2, *) {
+            stopAsync()
+        } else {
+            emit(.stopped)
+        }
+    }
+
+    @available(macOS 14.2, *)
+    private func stopAsync() {
         ioQueue.async { [weak self] in
             guard let self = self else { return }
             self.teardownLocked()
@@ -75,15 +94,9 @@ final class CoreAudioTapEngine {
 
     // MARK: - Start / teardown (ioQueue)
 
+    @available(macOS 14.2, *)
     private func startLocked(target: Target) {
         teardownLocked()
-
-        if #available(macOS 14.2, *) {
-            // supported
-        } else {
-            emit(.failed("Core Audio process tap API는 macOS 14.2 이상에서만 동작합니다."))
-            return
-        }
 
         let description: CATapDescription
         switch target {
@@ -194,6 +207,7 @@ final class CoreAudioTapEngine {
         startWatchdogLocked()
     }
 
+    @available(macOS 14.2, *)
     private func teardownLocked() {
         watchdog?.cancel()
         watchdog = nil

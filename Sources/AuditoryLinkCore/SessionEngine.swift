@@ -305,8 +305,6 @@ public final class SessionEngine {
     // MARK: - Ranges
 
     public func measureRange(sessionId requestedSession: String, durationMs: Int, recipient: String, now explicitTime: Double? = nil) throws -> MeasuredRange {
-        var copy: (left: [Float], right: [Float])? = nil
-        var record: RangeRecord? = nil
         var snapshot = ""
 
         lock.lock()
@@ -352,8 +350,6 @@ public final class SessionEngine {
             let old = rangeOrder.removeFirst()
             ranges.removeValue(forKey: old)
         }
-        record = rec
-        copy = data
         snapshot = snapshotId
         lock.unlock()
 
