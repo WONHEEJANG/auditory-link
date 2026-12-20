@@ -18,14 +18,18 @@ import urllib.request
 
 
 def fail(msg):
-    print("SELFTEST FAIL: " + msg)
+    print("SELFTEST FAIL: " + msg, flush=True)
     sys.exit(1)
 
 
 def check(cond, msg):
     if not cond:
         fail(msg)
-    print("  ok: " + msg)
+    print("  ok: " + msg, flush=True)
+
+
+# Ignore any system/env proxy config: the server is loopback-only.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 endpoint_path = sys.argv[1]
@@ -53,7 +57,7 @@ def http(method, path, body=None, headers=None, auth=True):
         hdrs["Content-Type"] = "application/json"
     req = urllib.request.Request(base + path, data=data, headers=hdrs, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with _OPENER.open(req, timeout=20) as resp:
             return resp.status, json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read().decode())

@@ -129,7 +129,14 @@ public final class LocalHTTPServer {
         for c in conns { c.cancel() }
     }
 
+    private func debugLog(_ message: String) {
+        if ProcessInfo.processInfo.environment["AUDITORY_LINK_HTTP_LOG"] == "1" {
+            FileHandle.standardError.write(Data("[http] \(message)\n".utf8))
+        }
+    }
+
     private func accept(_ connection: NWConnection) {
+        debugLog("accept \(ObjectIdentifier(connection))")
         stateLock.lock()
         connections[ObjectIdentifier(connection)] = connection
         stateLock.unlock()
@@ -158,11 +165,14 @@ public final class LocalHTTPServer {
             if let data = data { combined.append(data) }
 
             if let parsed = HTTPRequestParser.parse(combined) {
+                self.debugLog("request \(parsed.request.method) \(parsed.request.path) bytes=\(combined.count)")
                 let response = self.handler(parsed.request)
+                self.debugLog("response \(response.status) bytes=\(response.body.count)")
                 self.send(response, on: connection)
                 return
             }
             if error != nil || combined.count > 16 * 1024 * 1024 {
+                self.debugLog("receive error: \(String(describing: error))")
                 connection.cancel()
                 self.remove(connection)
                 return

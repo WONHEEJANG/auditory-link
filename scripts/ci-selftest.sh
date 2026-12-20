@@ -37,6 +37,7 @@ export AUDITORY_LINK_HOME="$TMP/home"
 export AUDITORY_LINK_TEST_WAV="$TMP/input.wav"
 export AUDITORY_LINK_HEADLESS=1
 export AUDITORY_LINK_TEST_MODE=1
+export AUDITORY_LINK_HTTP_LOG=1
 
 "$APP_BIN" &
 APP_PID=$!
@@ -53,5 +54,16 @@ if [ ! -f "$ENDPOINT" ]; then
 fi
 ls -la "$ENDPOINT"
 
+PORT="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['port'])" "$ENDPOINT")"
+echo "==> probing http://127.0.0.1:$PORT/v1/capabilities with curl"
+if ! curl -sS -m 5 -i "http://127.0.0.1:$PORT/v1/capabilities"; then
+  echo "curl probe failed; app pid=$APP_PID alive=$(ps -p "$APP_PID" -o pid= | wc -l)"
+  if command -v sample >/dev/null 2>&1; then
+    sample "$APP_PID" 1 1 -file "$TMP/sample.txt" || true
+    head -120 "$TMP/sample.txt" || true
+  fi
+  exit 1
+fi
+echo
 python3 scripts/ci_driver.py "$ENDPOINT" "$MCP_BIN"
 echo "==> self-test PASSED"
