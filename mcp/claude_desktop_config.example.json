@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "auditory-link": {
+      "command": "/Applications/AuditoryLink.app/Contents/MacOS/auditory-link-mcp",
+      "env": {
+        "AUDITORY_LINK_RECIPIENT": "claude-desktop"
+      }
+    }
+  }
+}
