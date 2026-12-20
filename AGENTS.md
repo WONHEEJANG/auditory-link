@@ -1,0 +1,26 @@
+# AGENTS.md — Auditory Link
+
+macOS 메뉴 막대 앱 + 로컬 MCP 서버. 기존 AI 에이전트에게 DAW의 최근 소리(피크/RMS·WAV·스펙트로그램)를 로컬로 전달한다.
+레포: WONHEEJANG/auditory-link (main) · 제품 사양 `docs/PRD-v1.1.md` · 검증 현황 `docs/VERIFICATION.md`
+
+## 명령
+- 빌드/테스트: `swift build` · `swift test` (macOS 14.2+ SDK 필요; CI는 GitHub Actions macos-15)
+- 앱 번들: `bash scripts/make-app.sh` → `dist/AuditoryLink.app`
+- 헤드리스 E2E: `bash scripts/ci-selftest.sh` · 성능 벤치: `bash scripts/bench-selftest.sh`
+- 릴리스: 태그 `v*` 푸시 → CI 아티팩트, Release 자산은 수동/브라우저로
+- 이 리눅스 워크스페이스에는 Swift가 없으므로 컴파일·테스트는 CI(macOS 러너) 또는 원희 님 맥북에서 확인한다.
+
+## 지켜야 할 것
+- **보수적 안전 기본값**: 승인 없는 원음 전송 0건, 30초 TTL, 기본 거절, 세션/출력 장치/표본화율 변경 시 이전 구간 폐기(STALE_RANGE), 마이크로 자동 대체 금지.
+- 측정·분석 수치는 관측 사실만 반환한다(원인 추정·추측 금지). dBFS 계산은 테스트로 검증(`QA-03` −6.02 dB).
+- 프로토콜 계약(`version`, `request_id`, 오류 코드, MCP 툴 6개 이름/스키마)을 바꾸면 `docs/PRD-v1.1.md`·`docs/VERIFICATION.md`·테스트를 함께 갱신한다.
+- 테스트를 약화시켜 통과시키지 않는다. 수정마다 재현 테스트를 추가한다.
+- 비밀값(토큰·PIN)을 코드/로그/커밋에 넣지 않는다. `endpoint.json`·토큰 파일 권한(0600) 유지.
+- 긴 작업 전 `docs/agent/DONE.example.md`를 복사해 검증 가능한 완료 조건을 먼저 적고, 30분마다 PROGRESS를 남긴다.
+- 커밋 전 `git status`, push 전 `git pull --rebase`.
+
+## 역할 스킬
+- `.agents/skills/architect/SKILL.md` — 요구→요구사항(FR)·수용 기준·마일스톤
+- `.agents/skills/builder/SKILL.md` — Swift 구현·최소 diff·테스트
+- `.agents/skills/reviewer/SKILL.md` — PRD·SEC·QA 대조 검수(피클 검수역할)
+- `.agents/skills/qa-verifier/SKILL.md` — CI·E2E·벤치·DONE 게이트
