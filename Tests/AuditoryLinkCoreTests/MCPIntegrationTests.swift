@@ -176,7 +176,12 @@ final class MCPIntegrationTests: XCTestCase {
             let result = resp["result"] as? [String: Any] ?? [:]
             let content = result["content"] as? [[String: Any]] ?? []
             let text = content.first?["text"] as? String ?? "{}"
-            let payload = ((text.data(using: .utf8))?.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]
+            var payload: [String: Any] = [:]
+            if let textData = text.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: textData),
+               let dict = obj as? [String: Any] {
+                payload = dict
+            }
             return (result, payload)
         }
 
@@ -185,7 +190,7 @@ final class MCPIntegrationTests: XCTestCase {
         let initResult = initResp["result"] as? [String: Any] ?? [:]
         XCTAssertEqual(initResult["protocolVersion"] as? String, "2025-06-18")
         // notification: no reply expected; ping must be the next reply
-        call("notifications/initialized", [:], expectResponse: false)
+        _ = call("notifications/initialized", [:], expectResponse: false)
         let pingResp = call("ping")
         XCTAssertNotNil(pingResp["result"])
 
