@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""CI driver for the headless Auditory Link self-test.
+
+Reads endpoint.json written by the headless AuditoryLink binary, waits for the synthetic
+WAV feeder to buffer audio, then drives the real `auditory-link-mcp` stdio process through
+the whole tool flow with plain-stdlib assertions.
+"""
+import base64
+import json
+import math
+import os
+import struct
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+
+def fail(msg):
+    print("SELFTEST FAIL: " + msg)
+    sys.exit(1)
+
+
+def check(cond, msg):
+    if not cond:
+        fail(msg)
+    print("  ok: " + msg)
+
+
+endpoint_path = sys.argv[1]
+mcp_bin = sys.argv[2]
+with open(endpoint_path) as f:
+    ep = json.load(f)
+base = "http://%s:%d" % (ep["host"], ep["port"])
+check(ep.get("version") == "0.1", "endpoint.json version 0.1")
+check(len(ep.get("token", "")) >= 40, "endpoint.json carries a per-install token")
+check(ep.get("consentKey") is not None, "endpoint.json has test-mode consent key")
+
+
+def http(method, path, body=None, headers=None, auth=True):
+    hdrs = {
+        "X-AuditoryLink-Recipient": "ci-selftest",
+        "X-AuditoryLink-Request-Id": "ci-%d" % int(time.time() * 1000),
+    }
+    if auth:
+        hdrs["Authorization"] = "Bearer " + ep["token"]
+    if headers:
+        hdrs.update(headers)
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        hdrs["Content-Type"] = "application/json"
+    req = urllib.request.Request(base + path, data=data, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return resp.status, json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode())
+
+
+# --- auth guard -----------------------------------------------------------
+status, body = http("GET", "/v1/capabilities", auth=False)
+check(status == 401 and body["error"]["code"] == "UNAUTHORIZED", "HTTP without token -> 401 UNAUTHORIZED")
+
+# --- wait for synthetic playback to buffer ---------------------------------
+cap = {}
+deadline = time.time() + 25
+while time.time() < deadline:
+    status, cap = http("GET", "/v1/capabilities")
+    if status == 200 and cap.get("buffer", {}).get("available_ms", 0) >= 1000:
+        break
+    time.sleep(0.1)
+check(status == 200 and cap.get("state") == "capturing", "headless app state=capturing")
+check(cap.get("buffer", {}).get("available_ms", 0) >= 1000,
+      "synthetic WAV buffered >= 1000 ms (got %s ms)" % cap.get("buffer", {}).get("available_ms"))
+check(cap.get("capture", {}).get("source", {}).get("kind") == "test_wav", "source kind test_wav")
+
+# --- spawn the real MCP stdio server --------------------------------------
+env = dict(os.environ)
+env["AUDITORY_LINK_ENDPOINT"] = endpoint_path
+env["AUDITORY_LINK_RECIPIENT"] = "ci-selftest"
+proc = subprocess.Popen([mcp_bin], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        env=env, text=True, bufsize=1)
+
+_id = 0
+
+
+def rpc(method, params=None):
+    global _id
+    _id += 1
+    msg = {"jsonrpc": "2.0", "id": _id, "method": method}
+    if params is not None:
+        msg["params"] = params
+    proc.stdin.write(json.dumps(msg) + "\n")
+    proc.stdin.flush()
+    line = proc.stdout.readline()
+    if not line:
+        proc.terminate()
+        fail("no response for %s (stderr: %s)" % (method, proc.stderr.read()))
+    return json.loads(line)
+
+
+def notify(method, params=None):
+    msg = {"jsonrpc": "2.0", "method": method}
+    if params is not None:
+        msg["params"] = params
+    proc.stdin.write(json.dumps(msg) + "\n")
+    proc.stdin.flush()
+
+
+def tool(name, args=None):
+    r = rpc("tools/call", {"name": name, "arguments": args or {}})
+    res = r.get("result", {})
+    content = res.get("content", [])
+    payload = {}
+    for c in content:
+        if c.get("type") == "text":
+            try:
+                payload = json.loads(c.get("text", "{}"))
+            except Exception:
+                payload = {}
+            break
+    return res, payload
+
+
+# initialize / ping / tools/list
+init = rpc("initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": "ci-driver", "version": "1.0"}, "capabilities": {}})
+check(init["result"]["protocolVersion"] == "2025-06-18", "MCP initialize negotiates protocol 2025-06-18")
+check(init["result"]["serverInfo"]["name"] == "auditory-link", "MCP serverInfo.name auditory-link")
+notify("notifications/initialized")
+ping = rpc("ping")
+check("result" in ping, "MCP ping answered after notification")
+tools_list = rpc("tools/list")
+tool_names = sorted(t["name"] for t in tools_list["result"]["tools"])
+check(tool_names == ["get_audio", "get_capabilities", "get_spectrogram", "get_session", "measure_range", "stop_and_clear"],
+      "tools/list has 6 tools: %s" % tool_names)
+
+# get_capabilities
+res, capm = tool("get_capabilities")
+check(res.get("isError") is False and capm.get("version") == "0.1", "get_capabilities ok, version 0.1")
+check(capm.get("state") == "capturing", "get_capabilities state capturing")
+check(capm["audio"]["policy"] == "approval_required" and capm["audio"]["max_duration_ms"] == 8000,
+      "audio policy approval_required, max 8000 ms")
+check(capm["measurement"]["max_windows"] == 120 and capm["measurement"]["window_ms"] == 250, "measurement 250 ms x 120")
+check(capm["spectrogram"]["width"] == 1024 and capm["spectrogram"]["height"] == 256, "spectrogram 1024x256")
+check(capm["session_adapter"]["daw_session_supported"] is False, "DAW session adapter reported unsupported")
+
+# get_session
+res, sess = tool("get_session")
+sid = sess.get("session_id", "")
+check(res.get("isError") is False and sid.startswith("s"), "get_session returns session_id %s" % sid)
+check(sess["tracks"][0]["alias"] == "Main Mix" and sess["tracks"][0]["signal_available"] is False,
+      "tracks contain alias only, signal_available false")
+check("snapshot_id" in sess and "observed_at" in sess and "transport" in sess, "session has snapshot/observed_at/transport")
+
+# measure_range (1000 ms -> 4 windows)
+res, meas = tool("measure_range", {"session_id": sid, "duration_ms": 1000})
+check(res.get("isError") is False, "measure_range ok")
+check(meas.get("time_base") == "range_start" and meas.get("sample_rate_hz") == 48000, "measure time_base range_start, 48 kHz")
+windows = meas.get("windows", [])
+check(len(windows) == 4 and [w["start_ms"] for w in windows] == [0, 250, 500, 750], "4 windows at 0/250/500/750 ms")
+p0 = windows[0]["peak_dbfs"]
+r0 = windows[0]["rms_dbfs"]
+check(abs(p0[0] - 0.0) <= 0.2 and abs(p0[1] - (-6.02)) <= 0.2,
+      "QA-03 peaks: L %.2f dBFS, R %.2f dBFS" % (p0[0], p0[1]))
+check(abs(r0[0] - (-3.01)) <= 0.2 and abs(r0[1] - (-9.03)) <= 0.2,
+      "QA-03 RMS: L %.2f dBFS, R %.2f dBFS" % (r0[0], r0[1]))
+range_id = meas.get("range_id", "")
+pass_id = meas.get("pass_id", "")
+check(range_id.startswith("r") and pass_id.startswith("p"), "range_id %s / pass_id %s" % (range_id, pass_id))
+
+# get_audio -> APPROVAL_PENDING
+res, pend = tool("get_audio", {"session_id": sid, "range_id": range_id})
+check(res.get("isError") is True, "get_audio without approval is an error result")
+sc = res.get("structuredContent", {})
+check(sc.get("error_code") == "APPROVAL_PENDING", "error code APPROVAL_PENDING (not BUSY)")
+approval_id = sc.get("details", {}).get("approval_id", "")
+check(approval_id == "ap1", "approval_id ap1 issued")
+
+# user approves once (via the test-mode consent route, same handler as the UI)
+status, cons = http("POST", "/v1/consent/respond", {"approval_id": approval_id, "decision": "allow"},
+                    headers={"X-AuditoryLink-Consent-Key": ep["consentKey"]})
+check(status == 200 and cons.get("resolved") == "allowed", "consent allow -> resolved allowed")
+
+# get_audio retry -> audio content
+res, meta = tool("get_audio", {"session_id": sid, "range_id": range_id})
+check(res.get("isError") is False, "get_audio after approval ok")
+content = res.get("content", [])
+check(len(content) == 2 and content[1].get("type") == "audio" and content[1].get("mimeType") == "audio/wav",
+      "MCP content has audio item mimeType audio/wav")
+check(meta.get("sample_rate_hz") == 48000 and meta.get("channels") == ["L", "R"] and meta.get("bit_depth") == 16,
+      "metadata: 48 kHz / L,R / 16-bit")
+check(meta.get("frames") == 48000 and meta.get("duration_ms") == 1000, "metadata: 48000 frames / 1000 ms")
+wav = base64.b64decode(content[1]["data"])
+check(len(wav) == meta.get("wav_bytes") == 44 + 48000 * 4, "WAV size 44 + 48000*4 = %d bytes" % (44 + 48000 * 4))
+check(wav[0:4] == b"RIFF" and wav[8:12] == b"WAVE", "WAV RIFF/WAVE header")
+
+pos = 12
+fmt = None
+pcm = None
+while pos + 8 <= len(wav):
+    cid = wav[pos:pos + 4]
+    size = struct.unpack_from("<I", wav, pos + 4)[0]
+    body = wav[pos + 8:pos + 8 + size]
+    if cid == b"fmt ":
+        fmt = struct.unpack_from("<HHIIHH", body, 0)
+    elif cid == b"data":
+        pcm = body
+    pos += 8 + size + (size % 2)
+check(fmt == (1, 2, 48000, 192000, 4, 16), "WAV fmt chunk: PCM, 2ch, 48000 Hz, 192000 B/s, 4 align, 16 bit")
+check(pcm is not None and len(pcm) == 48000 * 4, "WAV data chunk 192000 bytes")
+peak_l = 0
+peak_r = 0
+n = 0
+for lv, rv in struct.iter_unpack("<hh", pcm):
+    al = abs(lv)
+    ar = abs(rv)
+    if al > peak_l:
+        peak_l = al
+    if ar > peak_r:
+        peak_r = ar
+    n += 1
+check(n == 48000, "decoded 48000 stereo frames")
+db_diff = 20 * math.log10(peak_r / peak_l)
+check(abs(db_diff - (-6.02)) <= 0.2, "QA-04 WAV right channel is %.2f dB below left" % db_diff)
+
+# single use: asking again prompts again
+res, pend2 = tool("get_audio", {"session_id": sid, "range_id": range_id})
+check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "APPROVAL_PENDING",
+      "second get_audio needs a new approval (single use)")
+status, cons2 = http("POST", "/v1/consent/respond", {"approval_id": pend2["structuredContent"]["details"]["approval_id"], "decision": "deny"},
+                     headers={"X-AuditoryLink-Consent-Key": ep["consentKey"]})
+check(status == 200 and cons2.get("resolved") == "denied", "consent deny -> resolved denied")
+res, denied = tool("get_audio", {"session_id": sid, "range_id": range_id})
+check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "POLICY_DENIED",
+      "denied request -> POLICY_DENIED")
+
+# get_spectrogram -> image content (no approval needed)
+res, smeta = tool("get_spectrogram", {"session_id": sid, "range_id": range_id})
+check(res.get("isError") is False, "get_spectrogram ok")
+scontent = res.get("content", [])
+check(len(scontent) == 2 and scontent[1].get("type") == "image" and scontent[1].get("mimeType") == "image/png",
+      "MCP content has image item mimeType image/png")
+png = base64.b64decode(scontent[1]["data"])
+check(png[0:8] == b"\x89PNG\r\n\x1a\n", "PNG signature")
+w_px = struct.unpack_from(">I", png, 16)[0]
+h_px = struct.unpack_from(">I", png, 20)[0]
+check((w_px, h_px) == (1024, 256), "PNG dimensions 1024x256")
+check(smeta.get("width") == 1024 and smeta.get("height") == 256 and smeta.get("mime_type") == "image/png",
+      "spectrogram metadata 1024x256 image/png")
+print("  info: spectrogram PNG size %d bytes (base64 %d)" % (len(png), len(scontent[1]["data"])))
+check(1000 < len(png) < 900000, "spectrogram PNG size reasonable (%d bytes)" % len(png))
+
+# duration limit
+res, tl = tool("get_audio", {"session_id": sid, "range_id": range_id, "duration_ms": 9000})
+check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "TOO_LARGE",
+      "get_audio 9000 ms -> TOO_LARGE")
+
+# stop_and_clear
+res, stop = tool("stop_and_clear")
+check(res.get("isError") is False and stop.get("stopped") is True and stop.get("cleared") is True,
+      "stop_and_clear stopped and cleared")
+res, cap_after = tool("get_capabilities")
+check(cap_after.get("state") == "stopped" and cap_after.get("buffer", {}).get("available_ms") == 0,
+      "after stop: state stopped, buffer 0")
+res, meas_after = tool("measure_range", {"session_id": sid, "duration_ms": 250})
+check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "NO_SIGNAL",
+      "measure after stop -> NO_SIGNAL")
+res, spec_after = tool("get_spectrogram", {"session_id": sid, "range_id": range_id})
+check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "STALE_RANGE",
+      "old range after stop -> STALE_RANGE")
+
+try:
+    proc.stdin.close()
+except Exception:
+    pass
+proc.terminate()
+try:
+    proc.wait(timeout=5)
+except Exception:
+    proc.kill()
+print("SELFTEST OK — all assertions passed")

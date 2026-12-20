@@ -1,0 +1,304 @@
+import Foundation
+import SwiftUI
+import AppKit
+import AuditoryLinkCore
+
+/// UI-facing state: owns the local server, the capture engine (Core Audio tap or synthetic WAV feeder),
+/// the level meter timer, and the one-time approval window.
+final class AppState: ObservableObject {
+    enum DisplayState: String {
+        case starting
+        case capturing
+        case waitingPermission = "waiting_permission"
+        case stopped
+        case error
+    }
+
+    @Published var displayState: DisplayState = .starting
+    @Published var stateDetail: String = "시작하는 중…"
+    @Published var transport: String = "idle"
+    @Published var sourceName: String = "시스템 전체 출력"
+    @Published var sourceSampleRate: Int = ALSampleRate
+    @Published var resampled: Bool = false
+    @Published var bufferAvailableMs: Int = 0
+    @Published var passId: String = "p0"
+    @Published var sessionId: String = "s0"
+    @Published var policyMode: SharingPolicyMode = .approvalRequired
+    @Published var approval: PendingApproval? = nil
+    @Published var meterWindows: [WindowMetrics] = []
+    @Published var processChoices: [CoreAudioTapEngine.ProcessChoice] = []
+    @Published var selectedProcessPID: Int32? = nil
+    @Published var endpointText: String = ""
+    @Published var lastError: String? = nil
+
+    let homeDirectory: URL
+    var server: AuditoryLinkServer?
+    private let tapEngine = CoreAudioTapEngine()
+    private var feeder: SyntheticFeeder?
+    private var meterTimer: Timer?
+    private var consentWindow: ConsentWindowController?
+    private var syntheticWAVURL: URL?
+    private let meterQueue = DispatchQueue(label: "com.wonheejang.auditorylink.meter")
+    private var meterInFlight = false
+
+    init() {
+        self.homeDirectory = EndpointStore.defaultHomeDirectory()
+        let env = ProcessInfo.processInfo.environment
+        if let wav = env["AUDITORY_LINK_TEST_WAV"], !wav.isEmpty, FileManager.default.fileExists(atPath: wav) {
+            syntheticWAVURL = URL(fileURLWithPath: wav)
+        }
+        consentWindow = ConsentWindowController(appState: self)
+
+        tapEngine.onState = { [weak self] state in
+            DispatchQueue.main.async { self?.handleTapState(state) }
+        }
+        tapEngine.onFrames = { [weak self] left, right in
+            self?.server?.engine.ingest(left: left, right: right)
+        }
+
+        startServer()
+        startCapture()
+        startMeterTimer()
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.shutdown()
+        }
+    }
+
+    var menuBarSymbol: String {
+        switch displayState {
+        case .capturing: return "waveform"
+        case .waitingPermission: return "exclamationmark.triangle"
+        case .stopped: return "waveform.slash"
+        case .starting: return "waveform"
+        case .error: return "exclamationmark.triangle"
+        }
+    }
+
+    // MARK: - Server
+
+    private func startServer() {
+        do {
+            let s = try AuditoryLinkServer(homeDirectory: homeDirectory)
+            s.onApprovalNeeded = { [weak self] pending in
+                DispatchQueue.main.async {
+                    self?.approval = pending
+                    self?.consentWindow?.show(pending)
+                }
+            }
+            s.onApprovalResolved = { [weak self] _ in
+                DispatchQueue.main.async {
+                    self?.approval = nil
+                    self?.consentWindow?.close()
+                }
+            }
+            s.onStopRequested = { [weak self] in
+                DispatchQueue.main.async { self?.handleStopRequestedFromServer() }
+            }
+            let port = try s.start()
+            self.server = s
+            endpointText = "127.0.0.1:\(port)"
+            policyMode = s.policy.mode
+        } catch {
+            displayState = .error
+            stateDetail = "로컬 서버를 시작하지 못했습니다: \(error)"
+            lastError = stateDetail
+        }
+    }
+
+    // MARK: - Capture
+
+    func startCapture() {
+        guard let server = server else { return }
+        if let wavURL = syntheticWAVURL {
+            do {
+                let f = try SyntheticFeeder(wavURL: wavURL, engine: server.engine)
+                feeder = f
+                let info = CaptureSourceInfo(kind: "test_wav", name: wavURL.lastPathComponent, processIdentifier: nil, sampleRateHz: ALSampleRate, sourceSampleRateHz: f.sourceSampleRate, resampled: f.sourceSampleRate != ALSampleRate, channels: ["L", "R"])
+                let sid = server.beginSession(source: info)
+                sourceName = "테스트 입력 · \(wavURL.lastPathComponent)"
+                sourceSampleRate = f.sourceSampleRate
+                resampled = f.sourceSampleRate != ALSampleRate
+                displayState = .capturing
+                stateDetail = "합성 테스트 입력(AUDITORY_LINK_TEST_WAV)으로 수집 중"
+                sessionId = sid
+                f.start()
+                return
+            } catch {
+                lastError = "테스트 WAV를 읽지 못했습니다: \(error)"
+            }
+        }
+        displayState = .starting
+        stateDetail = "오디오 캡처를 준비하는 중… (권한 창이 뜨면 허용해 주세요)"
+        let target: CoreAudioTapEngine.Target
+        if let pid = selectedProcessPID {
+            target = .process(pid: pid)
+        } else {
+            target = .systemOutput(excludeSelf: true)
+        }
+        tapEngine.start(target: target)
+    }
+
+    private func handleTapState(_ state: CoreAudioTapEngine.State) {
+        guard let server = server else { return }
+        switch state {
+        case .starting:
+            displayState = .starting
+            stateDetail = "오디오 캡처를 준비하는 중… (권한 창이 뜨면 허용해 주세요)"
+        case .running(let info):
+            let kind = selectedProcessPID == nil ? "system_output" : "process"
+            let name: String
+            if let pid = selectedProcessPID, let choice = processChoices.first(where: { $0.pid == pid }) {
+                name = choice.name
+            } else {
+                name = "시스템 전체 출력"
+            }
+            let src = CaptureSourceInfo(kind: kind, name: name, processIdentifier: selectedProcessPID, sampleRateHz: ALSampleRate, sourceSampleRateHz: Int(info.sourceSampleRate.rounded()), resampled: info.resampled, channels: ["L", "R"])
+            if server.engine.stateSnapshot().capturing {
+                server.setCaptureState(.capturing, source: src)
+            } else {
+                let sid = server.beginSession(source: src)
+                sessionId = sid
+            }
+            displayState = .capturing
+            stateDetail = info.resampled ? "48 kHz로 리샘플 중 (원본 \(Int(info.sourceSampleRate.rounded())) Hz)" : "48 kHz 스테레오 수집 중"
+            sourceName = name
+            sourceSampleRate = Int(info.sourceSampleRate.rounded())
+            resampled = info.resampled
+        case .permissionRequired(let message):
+            displayState = .waitingPermission
+            stateDetail = message
+            server.setCaptureState(.waitingPermission)
+        case .failed(let message):
+            displayState = .error
+            stateDetail = message
+            lastError = message
+            server.setCaptureState(.error)
+        case .stopped:
+            if displayState != .error {
+                displayState = .stopped
+                stateDetail = "수집 중지됨"
+            }
+        }
+    }
+
+    func stopAndClear() {
+        server?.stopAndClear()
+    }
+
+    private func handleStopRequestedFromServer() {
+        tapEngine.stop()
+        feeder?.stop()
+        approval = nil
+        consentWindow?.close()
+        displayState = .stopped
+        stateDetail = "수집 중지 · 버퍼와 대기 중인 승인 요청을 지웠습니다"
+        bufferAvailableMs = 0
+        meterWindows = []
+        passId = "p0"
+        transport = "idle"
+    }
+
+    func resumeCapture() {
+        startCapture()
+    }
+
+    func switchSource(pid: Int32?) {
+        selectedProcessPID = pid
+        if let pid = pid, let choice = processChoices.first(where: { $0.pid == pid }) {
+            sourceName = choice.name
+        } else {
+            sourceName = "시스템 전체 출력"
+        }
+        approval = nil
+        consentWindow?.close()
+        tapEngine.stop()
+        server?.engine.endAll()
+        server?.policy.cancelAll()
+        startCapture()
+    }
+
+    func refreshProcesses() {
+        processChoices = CoreAudioTapEngine.listAudioProcesses(excludingSelf: true)
+    }
+
+    func checkPermission() {
+        openPrivacySettings()
+        let currentlyActive = displayState == .capturing || displayState == .waitingPermission
+        stateDetail = "시스템 설정에서 '화면 및 시스템 오디오 녹음'에 Auditory Link를 허용한 뒤 자동으로 다시 시도합니다…"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            guard let self = self else { return }
+            if currentlyActive {
+                self.tapEngine.stop()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    self?.startCapture()
+                }
+            }
+        }
+    }
+
+    private func openPrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    // MARK: - Policy / consent
+
+    func setMeasureOnly(_ measureOnly: Bool) {
+        let mode: SharingPolicyMode = measureOnly ? .measureOnly : .approvalRequired
+        policyMode = mode
+        server?.setPolicyMode(mode)
+        if measureOnly {
+            approval = nil
+            consentWindow?.close()
+        }
+    }
+
+    func approvePending(_ approvalId: String) {
+        _ = server?.resolveConsent(approvalId: approvalId, decision: .allow)
+    }
+
+    func denyPending(_ approvalId: String) {
+        _ = server?.resolveConsent(approvalId: approvalId, decision: .deny)
+    }
+
+    // MARK: - Meter timer
+
+    private func startMeterTimer() {
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            self?.refreshMeter()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        meterTimer = timer
+    }
+
+    private func refreshMeter() {
+        guard let server = server, !meterInFlight else { return }
+        meterInFlight = true
+        let engine = server.engine
+        meterQueue.async { [weak self] in
+            let windows = engine.meterWindows(maxCount: ALMaxMeasureWindows)
+            let snap = engine.stateSnapshot()
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.meterInFlight = false
+                self.meterWindows = windows
+                self.bufferAvailableMs = snap.availableFrames / ALFramesPerMs
+                self.passId = snap.passId
+                self.sessionId = snap.sessionId
+                self.transport = snap.transport.rawValue
+                if let pending = self.approval, Date() > pending.expiresAt {
+                    _ = self.server?.resolveConsent(approvalId: pending.id, decision: .deny)
+                }
+            }
+        }
+    }
+
+    private func shutdown() {
+        meterTimer?.invalidate()
+        meterTimer = nil
+        tapEngine.stop()
+        feeder?.stop()
+        server?.stop()
+    }
+}

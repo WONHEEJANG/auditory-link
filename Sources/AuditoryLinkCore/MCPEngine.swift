@@ -1,0 +1,399 @@
+import Foundation
+
+// MARK: - HTTP transport abstraction (testable)
+
+public struct HTTPTransportResult {
+    public let status: Int
+    public let body: Data
+    public let transportError: String?
+
+    public init(status: Int, body: Data, transportError: String? = nil) {
+        self.status = status
+        self.body = body
+        self.transportError = transportError
+    }
+}
+
+public protocol HTTPTransport {
+    func send(_ request: URLRequest, timeout: TimeInterval) -> HTTPTransportResult
+}
+
+/// Synchronous URLSession transport — the MCP server is a stdio process that answers one request at a time.
+public final class URLSessionTransport: HTTPTransport {
+    private let session: URLSession
+
+    public init() {
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 25
+        config.timeoutIntervalForResource = 25
+        self.session = URLSession(configuration: config)
+    }
+
+    public func send(_ request: URLRequest, timeout: TimeInterval) -> HTTPTransportResult {
+        let semaphore = DispatchSemaphore(value: 0)
+        let box = ResultBox()
+        let task = session.dataTask(with: request) { data, response, error in
+            if let error = error {
+                box.set(HTTPTransportResult(status: 0, body: Data(), transportError: error.localizedDescription))
+            } else if let http = response as? HTTPURLResponse {
+                box.set(HTTPTransportResult(status: http.statusCode, body: data ?? Data(), transportError: nil))
+            } else {
+                box.set(HTTPTransportResult(status: 0, body: Data(), transportError: "no HTTP response"))
+            }
+            semaphore.signal()
+        }
+        task.resume()
+        if semaphore.wait(timeout: .now() + timeout) == .timedOut {
+            task.cancel()
+            return HTTPTransportResult(status: 0, body: Data(), transportError: "timeout")
+        }
+        return box.value ?? HTTPTransportResult(status: 0, body: Data(), transportError: "no result")
+    }
+
+    private final class ResultBox {
+        private let lock = NSLock()
+        private var stored: HTTPTransportResult?
+        func set(_ r: HTTPTransportResult) { lock.lock(); stored = r; lock.unlock() }
+        var value: HTTPTransportResult? { lock.lock(); defer { lock.unlock() }; return stored }
+    }
+}
+
+// MARK: - MCP stdio JSON-RPC engine
+
+/// MCP server over stdio (newline-delimited JSON-RPC 2.0). Proxies 6 tools to the Auditory Link app's
+/// loopback HTTP API using the per-install token from endpoint.json.
+public final class MCPEngine {
+    public static let serverName = "auditory-link"
+    public static let serverVersion = "0.1.0"
+    public static let supportedProtocolVersions = ["2024-11-05", "2025-03-26", "2025-06-18"]
+    public static let latestProtocolVersion = "2025-06-18"
+
+    private let transport: HTTPTransport
+    public var endpointURLProvider: () -> URL
+    public var recipientOverride: String?
+    public var clientName: String = "mcp-client"
+    private var negotiatedProtocolVersion: String = MCPEngine.latestProtocolVersion
+    private let debug: Bool
+
+    public init(transport: HTTPTransport = URLSessionTransport(),
+                endpointURLProvider: @escaping () -> URL = { EndpointStore.currentEndpointURL() },
+                recipientOverride: String? = ProcessInfo.processInfo.environment["AUDITORY_LINK_RECIPIENT"],
+                debug: Bool = ProcessInfo.processInfo.environment["AUDITORY_LINK_DEBUG"] == "1") {
+        self.transport = transport
+        self.endpointURLProvider = endpointURLProvider
+        self.recipientOverride = recipientOverride
+        self.debug = debug
+    }
+
+    // MARK: Entry point
+
+    /// Handles one JSON-RPC line. Returns the response line, or nil for notifications.
+    public func handleLine(_ line: String) -> String? {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return nil }
+        guard let data = trimmed.data(using: .utf8),
+              let raw = try? JSONSerialization.jsonObject(with: data),
+              let dict = raw as? [String: Any] else {
+            return alJSONString(["jsonrpc": "2.0", "id": NSNull(), "error": ["code": -32700, "message": "Parse error"]])
+        }
+        let method = dict["method"] as? String ?? ""
+        let rawId = dict["id"]
+        let hasId = rawId != nil && !(rawId is NSNull)
+        let idAny: Any = rawId ?? NSNull()
+        let params = dict["params"] as? [String: Any] ?? [:]
+
+        if method.hasPrefix("notifications/") { return nil }
+        if !hasId && method != "initialize" && method != "ping" && method != "tools/list" && method != "tools/call" {
+            return nil
+        }
+
+        switch method {
+        case "initialize":
+            if let client = params["clientInfo"] as? [String: Any], let name = client["name"] as? String, !name.isEmpty {
+                clientName = name
+            }
+            if let requested = params["protocolVersion"] as? String, MCPEngine.supportedProtocolVersions.contains(requested) {
+                negotiatedProtocolVersion = requested
+            } else {
+                negotiatedProtocolVersion = MCPEngine.latestProtocolVersion
+            }
+            if !hasId { return nil }
+            let result: [String: Any] = [
+                "protocolVersion": negotiatedProtocolVersion,
+                "capabilities": ["tools": ["listChanged": false]],
+                "serverInfo": ["name": MCPEngine.serverName, "version": MCPEngine.serverVersion],
+                "instructions": "Auditory Link는 DAW에서 재생 중인 오디오의 최근 30초를 측정해 기존 AI 에이전트에 전달하는 로컬 MCP 서버입니다. 순서: get_capabilities → get_session → measure_range → (필요 시) get_audio 또는 get_spectrogram. get_audio(원음 WAV)는 사용자의 1회 승인이 필요하며, 승인 전 호출은 isError:true와 error.code=APPROVAL_PENDING을 반환합니다. 사용자가 앱 승인 창에서 허용한 뒤 30초 안에 같은 인자로 다시 호출하세요. 오류 코드: NO_SIGNAL, NOT_ENOUGH_AUDIO, STALE_RANGE, POLICY_DENIED, APPROVAL_PENDING, UNSUPPORTED, TOO_LARGE. 실제 트랙 이름·파일 경로는 절대 제공되지 않습니다."
+            ]
+            return response(id: idAny, result: result)
+
+        case "ping":
+            if !hasId { return nil }
+            return response(id: idAny, result: [:])
+
+        case "tools/list":
+            if !hasId { return nil }
+            return response(id: idAny, result: ["tools": MCPEngine.toolDefinitions])
+
+        case "tools/call":
+            if !hasId { return nil }
+            guard let name = params["name"] as? String, !name.isEmpty else {
+                return errorResponse(id: idAny, code: -32602, message: "tools/call requires params.name")
+            }
+            let arguments = params["arguments"] as? [String: Any] ?? [:]
+            let result = callTool(name: name, arguments: arguments)
+            return response(id: idAny, result: result)
+
+        case "resources/list":
+            if !hasId { return nil }
+            return response(id: idAny, result: ["resources": [Any]()])
+
+        case "prompts/list":
+            if !hasId { return nil }
+            return response(id: idAny, result: ["prompts": [Any]()])
+
+        default:
+            if !hasId { return nil }
+            return errorResponse(id: idAny, code: -32601, message: "Method not found: \(method)")
+        }
+    }
+
+    private func response(id: Any, result: Any) -> String {
+        return alJSONString(["jsonrpc": "2.0", "id": id, "result": result])
+    }
+
+    private func errorResponse(id: Any, code: Int, message: String) -> String {
+        return alJSONString(["jsonrpc": "2.0", "id": id, "error": ["code": code, "message": message]])
+    }
+
+    // MARK: Tools
+
+    public static let toolDefinitions: [[String: Any]] = [
+        [
+            "name": "get_capabilities",
+            "description": "Auditory Link 앱의 현재 상태(수집 중/중지/권한 필요), 수집 가능한 길이(최대 30초), 채널·표본화율(48 kHz 스테레오), 측정·원음 허용 상태(원음은 1회 승인 필요 여부), 스펙트로그램 지원, DAW 세션 어댑터 지원 여부를 반환합니다. 다른 툴을 부르기 전에 먼저 호출하세요.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [String: Any](),
+                "additionalProperties": false
+            ],
+            "annotations": ["readOnlyHint": true, "idempotentHint": true]
+        ],
+        [
+            "name": "get_session",
+            "description": "현재 세션 정보(session_id, snapshot_id, observed_at, 재생 상태 transport, 트랙 별칭·유형 목록, 오디오 소스)를 반환합니다. 트랙 이름은 별칭뿐이며 실제 트랙 이름·파일 경로는 포함하지 않고, 개별 트랙 신호 청취도 지원하지 않습니다(v0.1).",
+            "inputSchema": [
+                "type": "object",
+                "properties": [String: Any](),
+                "additionalProperties": false
+            ],
+            "annotations": ["readOnlyHint": true, "idempotentHint": true]
+        ],
+        [
+            "name": "measure_range",
+            "description": "재생 중 수집된 마지막 duration_ms 구간을 250 ms 창 단위로 나눠 채널별 피크·RMS dBFS를 측정하고 range_id를 반환합니다. duration_ms는 250~30000, 250의 배수이며 최대 120개 창입니다. 요청 시점의 마지막 재생 프레임을 기준으로 구간을 고정합니다. 완전 무음 창은 rms_dbfs/peak_dbfs가 null입니다. 반환된 range_id는 같은 재생 회차·같은 수신처에서 get_audio/get_spectrogram에 사용합니다.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "session_id": ["type": "string", "description": "get_session이 반환한 session_id"],
+                    "duration_ms": ["type": "integer", "minimum": 250, "maximum": 30000, "multipleOf": 250, "description": "측정할 최근 구간 길이(ms). 250~30000, 250 단위"]
+                ],
+                "required": ["session_id", "duration_ms"],
+                "additionalProperties": false
+            ],
+            "annotations": ["readOnlyHint": true]
+        ],
+        [
+            "name": "get_audio",
+            "description": "measure_range로 만든 range_id의 원음 WAV(48 kHz, 16-bit PCM 스테레오)를 MCP audio 콘텐츠로 반환합니다. duration_ms를 생략하면 max(4000ms)까지 요청하며, 최대 8000ms입니다(250 단위). 원음은 매 전송마다 사용자의 1회 승인이 필요합니다: 첫 호출은 isError:true, error.code=APPROVAL_PENDING(approval_id·만료 시각 포함)을 반환하므로, 사용자에게 Auditory Link 메뉴 막대 승인 창에서 '한 번 허용'을 눌러 달라고 안내한 뒤 같은 인자로 다시 호출하세요. 거절·만료 시 POLICY_DENIED, 정책이 '원음 차단'이면 POLICY_DENIED를 반환합니다. 승인 없이 오디오를 전송하지 않습니다.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "session_id": ["type": "string", "description": "get_session이 반환한 session_id"],
+                    "range_id": ["type": "string", "description": "measure_range가 반환한 range_id"],
+                    "duration_ms": ["type": "integer", "minimum": 250, "maximum": 8000, "multipleOf": 250, "description": "구간 끝에서부터 가져올 길이(ms). 생략 시 최대 4000ms"]
+                ],
+                "required": ["session_id", "range_id"],
+                "additionalProperties": false
+            ],
+            "annotations": ["readOnlyHint": true]
+        ],
+        [
+            "name": "get_spectrogram",
+            "description": "range_id 구간의 스펙트로그램 PNG(1024x256, 로그 주파수 30 Hz~24 kHz, -96~0 dBFS, 모노 합산)를 MCP image 콘텐츠로 반환합니다. 오디오 입력을 지원하지 않는 클라이언트의 '시각' 확인용이며 원음이 아닌 파생 시각화라 원음 승인은 필요 없습니다. 측정값·별칭과 같은 공유 범위입니다.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "session_id": ["type": "string", "description": "get_session이 반환한 session_id"],
+                    "range_id": ["type": "string", "description": "measure_range가 반환한 range_id"]
+                ],
+                "required": ["session_id", "range_id"],
+                "additionalProperties": false
+            ],
+            "annotations": ["readOnlyHint": true]
+        ],
+        [
+            "name": "stop_and_clear",
+            "description": "수집을 중지하고 메모리의 30초 버퍼, 모든 range_id, 대기 중인 승인 요청을 지웁니다(PRD FR-07/SEC-04). 사용자가 명시적으로 요청했을 때만 호출하세요. 이후 다시 쓰려면 사용자가 앱 메뉴에서 '수집 재개'를 눌러야 합니다.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [String: Any](),
+                "additionalProperties": false
+            ],
+            "annotations": ["readOnlyHint": false, "destructiveHint": true, "idempotentHint": true]
+        ]
+    ]
+
+    private func toolError(requestId: String, code: String, message: String, details: [String: Any]? = nil) -> [String: Any] {
+        var errorObj: [String: Any] = ["code": code, "message": message]
+        if let details = details { errorObj["details"] = details }
+        let body: [String: Any] = ["version": ALVersion, "request_id": requestId, "error": errorObj]
+        let text = alJSONString(body)
+        var structured: [String: Any] = ["version": ALVersion, "request_id": requestId, "error_code": code, "message": message]
+        if let details = details { structured["details"] = details }
+        return [
+            "content": [["type": "text", "text": text]],
+            "isError": true,
+            "structuredContent": structured
+        ]
+    }
+
+    private func callTool(name: String, arguments: [String: Any]) -> [String: Any] {
+        let requestId = "mcp-\(alRandomHex(6))"
+        let recipient = alSanitizeRecipient(recipientOverride ?? clientName)
+
+        let method: String
+        let path: String
+        var body: [String: Any]? = nil
+
+        switch name {
+        case "get_capabilities":
+            method = "GET"
+            path = "/v1/capabilities"
+        case "get_session":
+            method = "GET"
+            path = "/v1/session"
+        case "measure_range":
+            guard let sessionId = arguments["session_id"] as? String, !sessionId.isEmpty else {
+                return toolError(requestId: requestId, code: ALErrorCode.badRequest.rawValue, message: "session_id(문자열)가 필요합니다. 먼저 get_session을 호출하세요.")
+            }
+            guard let duration = intArgument(arguments["duration_ms"]) else {
+                return toolError(requestId: requestId, code: ALErrorCode.badRequest.rawValue, message: "duration_ms(정수, 250~30000, 250 단위)가 필요합니다.")
+            }
+            method = "POST"
+            path = "/v1/measure"
+            body = ["session_id": sessionId, "duration_ms": duration]
+        case "get_audio":
+            guard let sessionId = arguments["session_id"] as? String, !sessionId.isEmpty else {
+                return toolError(requestId: requestId, code: ALErrorCode.badRequest.rawValue, message: "session_id(문자열)가 필요합니다.")
+            }
+            guard let rangeId = arguments["range_id"] as? String, !rangeId.isEmpty else {
+                return toolError(requestId: requestId, code: ALErrorCode.badRequest.rawValue, message: "range_id(문자열)가 필요합니다. 먼저 measure_range를 호출하세요.")
+            }
+            var b: [String: Any] = ["session_id": sessionId, "range_id": rangeId]
+            if let d = intArgument(arguments["duration_ms"]) { b["duration_ms"] = d }
+            method = "POST"
+            path = "/v1/audio"
+            body = b
+        case "get_spectrogram":
+            guard let sessionId = arguments["session_id"] as? String, !sessionId.isEmpty else {
+                return toolError(requestId: requestId, code: ALErrorCode.badRequest.rawValue, message: "session_id(문자열)가 필요합니다.")
+            }
+            guard let rangeId = arguments["range_id"] as? String, !rangeId.isEmpty else {
+                return toolError(requestId: requestId, code: ALErrorCode.badRequest.rawValue, message: "range_id(문자열)가 필요합니다. 먼저 measure_range를 호출하세요.")
+            }
+            method = "POST"
+            path = "/v1/spectrogram"
+            body = ["session_id": sessionId, "range_id": rangeId]
+        case "stop_and_clear":
+            method = "POST"
+            path = "/v1/stop"
+            body = [String: Any]()
+        default:
+            return toolError(requestId: requestId, code: ALErrorCode.unsupported.rawValue, message: "알 수 없는 툴입니다: \(name). tools/list로 사용 가능한 툴을 확인하세요.")
+        }
+
+        let endpointURL = endpointURLProvider()
+        let info: EndpointInfo
+        do {
+            info = try EndpointStore.readEndpoint(at: endpointURL, verifyPermissions: true)
+        } catch {
+            return toolError(requestId: requestId, code: ALErrorCode.appNotRunning.rawValue, message: "Auditory Link 앱에 연결할 수 없습니다(\(error)). 맥 메뉴 막대에서 Auditory Link 앱을 실행했는지 확인하세요.", details: ["endpoint_path": endpointURL.path])
+        }
+        guard let url = URL(string: "http://\(info.host):\(info.port)\(path)") else {
+            return toolError(requestId: requestId, code: ALErrorCode.appNotRunning.rawValue, message: "endpoint.json의 주소가 올바르지 않습니다.")
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("Bearer \(info.token)", forHTTPHeaderField: "Authorization")
+        request.setValue(requestId, forHTTPHeaderField: "X-AuditoryLink-Request-Id")
+        request.setValue(recipient, forHTTPHeaderField: "X-AuditoryLink-Recipient")
+        request.setValue("auditory-link-mcp/\(MCPEngine.serverVersion)", forHTTPHeaderField: "X-AuditoryLink-Client")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body = body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = alJSONData(body)
+        }
+
+        let result = transport.send(request, timeout: 30)
+        if let transportError = result.transportError {
+            return toolError(requestId: requestId, code: ALErrorCode.appNotRunning.rawValue, message: "Auditory Link 앱과 통신하지 못했습니다(\(transportError)). 앱이 실행 중인지 확인하세요.", details: ["endpoint_path": endpointURL.path])
+        }
+        guard let raw = try? JSONSerialization.jsonObject(with: result.body), let dict = raw as? [String: Any] else {
+            return toolError(requestId: requestId, code: ALErrorCode.internalError.rawValue, message: "앱 응답을 해석하지 못했습니다(HTTP \(result.status)).")
+        }
+        if let errorObj = dict["error"] as? [String: Any] {
+            let code = errorObj["code"] as? String ?? ALErrorCode.internalError.rawValue
+            let message = errorObj["message"] as? String ?? "서버 오류"
+            var structured: [String: Any] = [
+                "version": dict["version"] ?? ALVersion,
+                "request_id": dict["request_id"] ?? requestId,
+                "error_code": code,
+                "message": message
+            ]
+            if let details = errorObj["details"] { structured["details"] = details }
+            let content: [[String: Any]] = [["type": "text", "text": alJSONString(dict)]]
+            return ["content": content, "isError": true, "structuredContent": structured]
+        }
+        if result.status != 200 {
+            return toolError(requestId: requestId, code: ALErrorCode.internalError.rawValue, message: "예상치 못한 HTTP 상태 \(result.status)입니다.", details: ["body_preview": String(data: result.body.prefix(400), encoding: .utf8) ?? ""])
+        }
+
+        if name == "get_audio" {
+            guard let audioB64 = dict["audio_base64"] as? String else {
+                return toolError(requestId: requestId, code: ALErrorCode.internalError.rawValue, message: "앱 응답에 audio_base64가 없습니다.", details: ["request_id": requestId])
+            }
+            let mime = (dict["mime_type"] as? String) ?? "audio/wav"
+            var meta = dict
+            meta.removeValue(forKey: "audio_base64")
+            let content: [[String: Any]] = [
+                ["type": "text", "text": alJSONString(meta)],
+                ["type": "audio", "data": audioB64, "mimeType": mime]
+            ]
+            return ["content": content, "isError": false, "structuredContent": meta]
+        }
+        if name == "get_spectrogram" {
+            guard let imageB64 = dict["image_base64"] as? String else {
+                return toolError(requestId: requestId, code: ALErrorCode.internalError.rawValue, message: "앱 응답에 image_base64가 없습니다.", details: ["request_id": requestId])
+            }
+            let mime = (dict["mime_type"] as? String) ?? "image/png"
+            var meta = dict
+            meta.removeValue(forKey: "image_base64")
+            let content: [[String: Any]] = [
+                ["type": "text", "text": alJSONString(meta)],
+                ["type": "image", "data": imageB64, "mimeType": mime]
+            ]
+            return ["content": content, "isError": false, "structuredContent": meta]
+        }
+        let content: [[String: Any]] = [["type": "text", "text": alJSONString(dict)]]
+        return ["content": content, "isError": false, "structuredContent": dict]
+    }
+
+    private func intArgument(_ any: Any?) -> Int? {
+        if any == nil || any is NSNull { return nil }
+        if let n = any as? NSNumber { return n.intValue }
+        if let s = any as? String { return Int(s) }
+        return nil
+    }
+}
