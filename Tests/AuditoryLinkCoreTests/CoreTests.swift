@@ -546,6 +546,45 @@ final class AuditLogTests: XCTestCase {
         }
     }
 
+    func testSizeCapDropsOldestLinesAndKeepsPermissions() {
+        let home = makeTempHome()
+        let url = EndpointStore.auditURL(home: home)
+        let log = AuditLog(fileURL: url, maxBytes: 600)
+        let now = Date()
+        for i in 0..<30 {
+            log.log(event: "request", tool: "measure_range", recipient: "claude", requestId: "req-\(i)", durationMs: 1000, result: "ok", now: now)
+        }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let size = (attrs?[.size] as? NSNumber)?.intValue ?? Int.max
+        XCTAssertLessThanOrEqual(size, 600, "audit log must fit the size cap")
+        let perms = (attrs?[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        XCTAssertEqual(perms & 0o777, 0o600)
+        let entries = log.readEntries()
+        XCTAssertFalse(entries.isEmpty)
+        XCTAssertEqual(entries.last?["request_id"] as? String, "req-29", "newest entry is kept")
+        XCTAssertNotEqual(entries.first?["request_id"] as? String, "req-0", "oldest entries are dropped")
+        XCTAssertEqual(AuditLog.defaultMaxBytes, 5 * 1024 * 1024)
+    }
+
+    func testCorruptedLinesAreRemovedOnPrune() throws {
+        let home = makeTempHome()
+        let url = EndpointStore.auditURL(home: home)
+        let log = AuditLog(fileURL: url)
+        let now = Date()
+        log.log(event: "request", tool: "measure_range", result: "ok", now: now)
+        // Append a corrupted line and an old-but-valid line by hand.
+        let handle = try FileHandle(forWritingTo: url)
+        _ = try handle.seekToEnd()
+        try handle.write(contentsOf: Data("this is not json\n".utf8))
+        try handle.close()
+        log.prune(now: now)
+        let content = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertFalse(content.contains("this is not json"))
+        XCTAssertEqual(log.readEntries().count, 1)
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        XCTAssertEqual(((attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0) & 0o777, 0o600)
+    }
+
     func testRetentionPrunesEntriesOlderThanSevenDays() {
         let home = makeTempHome()
         let url = EndpointStore.auditURL(home: home)

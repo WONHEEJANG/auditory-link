@@ -5,11 +5,22 @@ import Foundation
 /// Never records audio, measured values, or message text.
 public final class AuditLog {
     public let fileURL: URL
+    /// v0.3: size cap (default 5 MB). Above it, retention pruning runs immediately
+    /// and the oldest lines are dropped until the file fits again.
+    public let maxBytes: Int
     private let lock = NSLock()
     private var lastPrune: Date = .distantPast
 
-    public init(fileURL: URL) {
+    public static let defaultMaxBytes = 5 * 1024 * 1024
+
+    public init(fileURL: URL, maxBytes: Int = AuditLog.defaultMaxBytes) {
         self.fileURL = fileURL
+        self.maxBytes = max(1, maxBytes)
+    }
+
+    private func fileSize() -> Int {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
+        return (attrs?[.size] as? NSNumber)?.intValue ?? 0
     }
 
     private func ensureFile() {
@@ -26,7 +37,7 @@ public final class AuditLog {
         lock.lock()
         defer { lock.unlock() }
         ensureFile()
-        pruneLocked(now: now)
+        pruneLocked(now: now, force: fileSize() > maxBytes)
         var obj: [String: Any] = [
             "ts": alISO8601(now),
             "event": event,
@@ -47,16 +58,19 @@ public final class AuditLog {
             try? data.write(to: fileURL)
         }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        if fileSize() > maxBytes {
+            pruneLocked(now: now, force: true)
+        }
     }
 
     public func prune(now: Date = Date(), retentionDays: Int = ALAuditRetentionDays) {
         lock.lock()
         defer { lock.unlock() }
-        pruneLocked(now: now, retentionDays: retentionDays)
+        pruneLocked(now: now, retentionDays: retentionDays, force: true)
     }
 
-    private func pruneLocked(now: Date, retentionDays: Int = ALAuditRetentionDays) {
-        if now.timeIntervalSince(lastPrune) < 3600 { return }
+    private func pruneLocked(now: Date, retentionDays: Int = ALAuditRetentionDays, force: Bool = false) {
+        if !force && now.timeIntervalSince(lastPrune) < 3600 { return }
         lastPrune = now
         guard let content = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
         let cutoff = now.addingTimeInterval(-Double(retentionDays) * 86400.0)
@@ -78,6 +92,14 @@ public final class AuditLog {
             } else {
                 changed = true
             }
+        }
+        // Size cap: after retention/corruption pruning, drop the oldest lines
+        // until the file fits maxBytes again (always keep the newest line).
+        var totalBytes = kept.reduce(0) { $0 + $1.utf8.count + 1 }
+        while totalBytes > maxBytes && kept.count > 1 {
+            totalBytes -= kept[0].utf8.count + 1
+            kept.removeFirst()
+            changed = true
         }
         if changed {
             let newContent = kept.isEmpty ? "" : kept.joined(separator: "\n") + "\n"

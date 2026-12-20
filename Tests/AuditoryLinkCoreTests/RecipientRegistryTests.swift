@@ -12,6 +12,58 @@ final class RecipientRegistryTests: XCTestCase {
         XCTAssertTrue(reg.isAllowed("anybody"), "default is open when require_registered is off")
     }
 
+    func testAliasMatchingIsCaseInsensitive() {
+        let reg = RecipientRegistry(registered: ["Claude-Desktop", "CODEX", "codex"], requireRegistered: true)
+        XCTAssertEqual(reg.registered, ["claude-desktop", "codex"], "stored lowercased and deduped")
+        XCTAssertTrue(reg.isRegistered("CLAUDE-DESKTOP"))
+        XCTAssertTrue(reg.isRegistered("Codex"))
+        XCTAssertTrue(reg.isAllowed("cOdEx"))
+        XCTAssertFalse(reg.isAllowed("stranger"))
+        XCTAssertNil(reg.configError)
+    }
+
+    func testBrokenConfigFileFailsClosed() throws {
+        for bad in ["{not json", "[\"codex\"]", "{\"recipients\": \"codex\"}", "{\"require_registered\": \"yes\"}", ""] {
+            let home = makeTempHome()
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            try bad.data(using: .utf8)!.write(to: home.appendingPathComponent("recipients.json"))
+            let reg = RecipientRegistry.load(home: home, environment: [:])
+            XCTAssertTrue(reg.requireRegistered, "broken config must fail closed: \(bad)")
+            XCTAssertEqual(reg.registered, [])
+            XCTAssertEqual(reg.configError, "recipients_config_invalid")
+            XCTAssertFalse(reg.isAllowed("codex"))
+            XCTAssertEqual(reg.summaryJSON["config_error"] as? String, "recipients_config_invalid")
+        }
+        // Missing file keeps the open default and reports no error.
+        let missing = RecipientRegistry.load(home: makeTempHome(), environment: [:])
+        XCTAssertFalse(missing.requireRegistered)
+        XCTAssertNil(missing.configError)
+        XCTAssertTrue(missing.summaryJSON["config_error"] is NSNull)
+    }
+
+    func testServerCapabilitiesExposeConfigErrorAndCaseInsensitiveAlias() async throws {
+        let home = makeTempHome()
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try "{broken".data(using: .utf8)!.write(to: home.appendingPathComponent("recipients.json"))
+        let broken = try AuditoryLinkServer(homeDirectory: home)
+        _ = try broken.start()
+        defer { broken.stop() }
+        let rejected = await httpCall(server: broken, method: "GET", path: "/v1/capabilities", recipient: "codex")
+        XCTAssertEqual(rejected.status, 403, "fail-closed registry rejects everyone")
+        XCTAssertEqual(errorCode(rejected.json), "RECIPIENT_NOT_REGISTERED")
+
+        let registry = RecipientRegistry(registered: ["Claude-Desktop"], requireRegistered: true)
+        let server = try AuditoryLinkServer(homeDirectory: makeTempHome(), recipientRegistry: registry)
+        _ = try server.start()
+        defer { server.stop() }
+        let allowed = await httpCall(server: server, method: "GET", path: "/v1/capabilities", recipient: "CLAUDE-DESKTOP")
+        XCTAssertEqual(allowed.status, 200)
+        let client = allowed.json["client"] as? [String: Any] ?? [:]
+        XCTAssertEqual(client["registered"] as? Bool, true)
+        XCTAssertTrue(client["config_error"] is NSNull)
+        XCTAssertEqual(client["registered_aliases"] as? [String], ["claude-desktop"])
+    }
+
     func testRequireRegisteredRejectsUnknownAlias() {
         let reg = RecipientRegistry(registered: ["codex"], requireRegistered: true)
         XCTAssertTrue(reg.isAllowed("codex"))

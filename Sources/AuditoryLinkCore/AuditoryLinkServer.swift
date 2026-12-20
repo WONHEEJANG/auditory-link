@@ -327,7 +327,8 @@ public final class AuditoryLinkServer {
                 "recipient": recipient,
                 "registered": recipients.isRegistered(recipient),
                 "require_registered": recipients.requireRegistered,
-                "registered_aliases": recipients.registered
+                "registered_aliases": recipients.registered,
+                "config_error": recipients.configError ?? NSNull()
             ],
             "pending_approval": pendingObj
         ]
