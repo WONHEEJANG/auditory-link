@@ -1,7 +1,7 @@
 # Auditory Link — 검증 현황 (QA-01~07)
 
-- 기준일: 2026-12-21 (v0.4 사이클 — 리치 DAW 세션 어댑터)
-- CI 러너: GitHub Actions **macos-15** (macOS 15.8.3 · Swift 6.1.2 · Xcode 16.4) — v0.4 코드 검증 run: [50693500358](https://github.com/WONHEEJANG/auditory-link/actions/runs/50693500358) (아래 §5·§6 참조, v0.3까지의 최신 통과 run은 [50664948639](https://github.com/WONHEEJANG/auditory-link/actions/runs/50664948639))
+- 기준일: 2026-12-21 (v0.4 사이클 — 리치 DAW 세션 어댑터, CI run 50695054424 green)
+- CI 러너: GitHub Actions **macos-15** (macOS 15.8.3 · Swift 6.1.2 · Xcode 16.4) — v0.4 최신 통과 run: [50695054424](https://github.com/WONHEEJANG/auditory-link/actions/runs/50695054424) (PR #1, 커밋 `1af5dfa`, **success** — 아래 §5.2; v0.3까지의 최신 통과 run은 [50664948639](https://github.com/WONHEEJANG/auditory-link/actions/runs/50664948639))
 - 실기(라이브) 환경: 원희 님 **MacBook Air (macOS 27.2.1, arm64, Swift 6.4.2, Xcode 26)** — Chrome Remote Desktop으로 2026-12-20 23:39~23:55 KST에 연결해 확인. 앱은 v0.1 빌드(`d931a22`)를 맥에서 `bash scripts/make-app.sh` → `open dist/AuditoryLink.app`로 실행.
 
 ## 1. QA 상태표
@@ -94,9 +94,19 @@ v0.4의 핵심은 모의/스텁이 아니라 **실제 포맷 파싱 → 통합 `
 | **Pro Tools (PTSL)** | 가짜 `PTSLTransport` + HTTP 브리지 봉투 | `GetSessionName` "Mix Song", `GetSessionSampleRate` 48000, `GetSessionLength`, `GetTransportState TS_TransportPlaying`→playing, `GetTransportArmed`, `GetPlaybackModes [PM_Normal, PM_Loop]`→loop, `GetTimelineSelection` 1.5..4.5, `GetMemoryLocations`(Verse region 0..8·Solo marker·End marker), `GetTrackList` 3트랙(Vocal audio/Keys midi/Reverb aux→bus), 명령 9개 매핑·부분 실패 경고·미설정 진단(요구사항·명령 목록·프로세스 감지)·미연결 진단·HTTP 브리지 `{response}`/`{error}` 봉투 |
 | **서버·MCP** | 실제 서버 + 실제 `auditory-link-mcp` 프로세스 | `get_capabilities.session_adapter`(daw=reaper, connected_adapter, adapters 4, supported_data 18항목, detail_tools 3), `get_session` summary 전역·트랙 요약, `detail:"full"`+`track_ids` 필터(플러그인·파라미터·센드·클립·오토메이션 요약·포인트 생략), `get_track_detail`(파라미터·오토메이션 포인트 캡·MIDI 노트), `get_midi_notes`(3노트·컬럼·페이징·박/클립 필터·오류), 미연결 시 `daw:null`/`Main Mix`/422 UNSUPPORTED, 잘못된 인자 400·없는 트랙 404, 감사 로그 `get_track_detail`/`get_midi_notes` 메타 기록, `DAWManager` 자동 감지·확장자 선택·`daw.json` 파싱/손상 |
 
-### 5.2 v0.4 CI 실행 결과 (run 50693500358 · 브랜치 `v0.4/daw-adapters`)
+### 5.2 v0.4 CI 실행 결과 (run 50695054424 · PR #1 · 브랜치 `v0.4/daw-adapters` · 커밋 `1af5dfa`)
 
-> 상태: **CI 실행/검증 결과는 실행 완료 후 이 절과 최종 보고에 반영한다.**
+| 항목 | 결과 |
+|---|---|
+| 전체 run | **success** — [Actions run 50695054424](https://github.com/WONHEEJANG/auditory-link/actions/runs/50695054424) (2m 42s) |
+| Build (debug, all targets) | success |
+| Unit + integration tests (XCTest) | **105개, 0 실패** (30.85 s) — 기존 70개 회귀 0건 + v0.4 35개 |
+| Build app bundle (release, ad-hoc signed) | success (`AuditoryLink-0.4.0-macOS.zip`, CI 호환 복사 `AuditoryLink-0.3.0-macOS.zip`) |
+| Headless E2E self-test (`ci-selftest.sh`) | **PASSED** — 실제 앱 + `auditory-link-mcp` stdio로 8개 툴 전체 흐름, `scripts/fixtures/selftest_project.rpp` 파싱(reaper 연결, tempo 128, 트랙 2개, get_session full/track_ids, get_track_detail, get_midi_notes 3노트·페이징·필터), 원음 승인·쿨다운·스펙트로그램·NO_SIGNAL/STALE_RANGE |
+| QA-07 벤치 (`bench-selftest.sh`) | **PASSED** — 100회 × 8초 `measure_range`: p50 **3.19 ms**, p95 **3.97 ms**, p99 **4.58 ms**, max 4.96 ms, 오류 0 (기준 p95 ≤ 500 ms) |
+| Upload app archive | success |
+
+참고: 같은 커밋 이전의 PR run [50694847982](https://github.com/WONHEEJANG/auditory-link/actions/runs/50694847982)는 105개 중 테스트 기대값 2건(OSC probe 질의 횟수 1→2, macOS `/private/var` 심링크 경로 비교)으로 실패했고, 테스트만 고쳐 재실행한 run 50695054424에서 전부 통과했다.
 
 ### 5.3 v0.4에서 실기 미검증인 항목
 

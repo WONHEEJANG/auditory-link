@@ -227,10 +227,10 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 
 ## 테스트 · CI (2026-12-21 — v0.4)
 
-- CI: `.github/workflows/ci.yml`, **macos-15** (macOS 15.8.3 · Swift 6.1.2 · Xcode 16.4). v0.4 코드 검증 run: [Actions run 50693500358](https://github.com/WONHEEJANG/auditory-link/actions/runs/50693500358) (브랜치 `v0.4/daw-adapters`) — `swift build` → `swift test`(**105개**, 기존 70 + v0.4 35) → `scripts/make-app.sh` → `scripts/ci-selftest.sh` → `scripts/bench-selftest.sh`(QA-07) → 아티팩트 업로드(호환 위해 0.3.0 파일명, 위 한계 참조). 결과는 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) §5.2.
+- CI: `.github/workflows/ci.yml`, **macos-15** (macOS 15.8.3 · Swift 6.1.2 · Xcode 16.4). v0.4 코드 검증 run: [Actions run 50695054424](https://github.com/WONHEEJANG/auditory-link/actions/runs/50695054424) (PR #1, 커밋 `1af5dfa`, **success**, 2m 42s) — `swift build` → `swift test`(**105개 0 실패**, 30.85 s) → `scripts/make-app.sh` → `scripts/ci-selftest.sh`(PASSED) → `scripts/bench-selftest.sh`(QA-07) → 아티팩트 업로드(호환 위해 0.3.0 파일명, 위 한계 참조). 결과는 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) §5.2.
 - `swift test` — **105개 XCTest**: 기존 v0.1~v0.3 70개(링 버퍼, QA-03 피크·RMS, WAV·스펙트로그램, pass/60초 폐기/`STALE_RANGE`, 승인 TTL·쿨다운, 감사·0600·fail-closed, 수신처 레지스트리, MCP stdio) + v0.4 35개(`DAWReaperTests` 8, `DAWAbletonTests` 8, `DAWLogicPTSLTests` 9, `DAWIntegrationTests` 10 — 실제 `.rpp`/gzip `.als`/`.logicx` plist 픽스처 파싱 → `DAWSession` → HTTP → MCP JSON-RPC `get_session`/`get_track_detail`/`get_midi_notes`, REAPER Web Remote·AbletonOSC·PTSL 매핑, `DAWManager` 자동 감지·설정).
 - 헤드리스 E2E(`ci-selftest.sh` + `ci_driver.py`): 실제 `AuditoryLink` 바이너리 + 실제 `auditory-link-mcp` stdio가 `scripts/fixtures/selftest_project.rpp`를 파서 읽어 **8개 툴** 전체 흐름 — `get_capabilities`(reaper 연결)·`get_session`(summary/full+track_ids)·`get_track_detail`·`get_midi_notes`(페이징/필터) → `APPROVAL_PENDING` → 허용 → WAV → 재요청 → 거절 `POLICY_DENIED` → 스펙트로그램 PNG → 9000 ms `TOO_LARGE` → `stop_and_clear` 후 `NO_SIGNAL`/`STALE_RANGE`.
-- **QA-07 벤치**(`bench-selftest.sh`): 헤드리스 합성 입력에서 8초 `measure_range` 100회, 기준 p95 ≤ 500 ms(v0.3 맥 실측 p95 5.26 ms).
+- **QA-07 벤치**(`bench-selftest.sh`): 헤드리스 합성 입력에서 8초 `measure_range` 100회 — CI 실측 **p50 3.19 ms · p95 3.97 ms · p99 4.58 ms · max 4.96 ms** (오류 0, 기준 p95 ≤ 500 ms).
 - 검증 현황표(QA-01~07, v0.4 어댑터 픽스처 검증 표, 실기 기록): [`docs/VERIFICATION.md`](docs/VERIFICATION.md)
 
 ```bash

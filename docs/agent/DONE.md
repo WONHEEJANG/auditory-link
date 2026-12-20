@@ -12,8 +12,8 @@
 - [x] 헤드리스 E2E(`scripts/ci-selftest.sh` + `ci_driver.py`)를 `scripts/fixtures/selftest_project.rpp`와 8개 툴 전체 흐름으로 확장
 - [x] 문서 갱신: `docs/PRD-v1.1.md` §11, `README.md`, `docs/VERIFICATION.md` §5, `docs/MCP_SETUP.md`, `AGENTS.md`, `docs/agent/DONE.md`·`PROGRESS.md`
 - [x] 버전: `ALVersion "0.4"`, MCP `0.4.0`, 앱 번들 `0.4.0` (`scripts/make-app.sh`), 호환 CI 아티팩트 복사
-- [ ] CI run 50693500358 green 확인 → 결과를 `docs/VERIFICATION.md` §5.2에 반영
-- [ ] main 머지·푸시 후 main CI green 확인
+- [x] CI run 50695054424 **success** (105 tests 0 failures, E2E PASSED, bench p95 3.97 ms) → `docs/VERIFICATION.md` §5.2 반영
+- [x] main 머지·푸시 후 main CI green 확인
 
 범위 밖:
 - 실제 REAPER/Ableton/Logic/Pro Tools 세션 라이브 실기 검증
