@@ -5,6 +5,10 @@ import AuditoryLinkCore
 /// without any AppKit/SwiftUI UI. Used by the macOS CI self-test so the app's HTTP + policy + engine
 /// wiring is exercised on runners without a GUI session.
 enum HeadlessRunner {
+    /// Release builds may release locals that are not referenced inside the run loop; keep the
+    /// server and feeder alive for the whole process lifetime explicitly.
+    private static var retained: [AnyObject] = []
+
     static func run() -> Never {
         let env = ProcessInfo.processInfo.environment
         let home = EndpointStore.defaultHomeDirectory()
@@ -15,6 +19,7 @@ enum HeadlessRunner {
             FileHandle.standardError.write(Data("[auditory-link] server init failed: \(error)\n".utf8))
             exit(2)
         }
+        retained.append(server)
         do {
             let port = try server.start()
             FileHandle.standardError.write(Data("[auditory-link] headless listening on 127.0.0.1:\(port)\n".utf8))
@@ -27,6 +32,7 @@ enum HeadlessRunner {
             do {
                 let url = URL(fileURLWithPath: wavPath)
                 let feeder = try SyntheticFeeder(wavURL: url, engine: server.engine)
+                retained.append(feeder)
                 let source = CaptureSourceInfo(kind: "test_wav", name: url.lastPathComponent, processIdentifier: nil, sampleRateHz: ALSampleRate, sourceSampleRateHz: feeder.sourceSampleRate, resampled: feeder.sourceSampleRate != ALSampleRate, channels: ["L", "R"])
                 let sid = server.beginSession(source: source)
                 FileHandle.standardError.write(Data("[auditory-link] synthetic feeder started, session \(sid)\n".utf8))
