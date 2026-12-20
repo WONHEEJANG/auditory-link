@@ -419,13 +419,20 @@ final class PolicyTests: XCTestCase {
         guard case .pending = policy.requestAccess(r, now: t0) else { return XCTFail() }
         guard case .denied(let reason) = policy.requestAccess(r, now: t0.addingTimeInterval(30.5)) else { return XCTFail("expected expired denial") }
         XCTAssertEqual(reason, "approval_expired")
-        // A fresh request opens a new window.
-        guard case .pending(let p2) = policy.requestAccess(r, now: t0.addingTimeInterval(31)) else { return XCTFail() }
+        // v0.3: expiry starts the 60 s re-prompt cooldown — no fresh window yet.
+        guard case .cooldown(let cd) = policy.requestAccess(r, now: t0.addingTimeInterval(31)) else { return XCTFail("expected cooldown") }
+        XCTAssertEqual(cd.previousReason, "approval_expired")
+        XCTAssertEqual(cd.remainingSeconds(now: t0.addingTimeInterval(31)), 60)
+        // After the cooldown (started at t0+30.5) a fresh request opens a new window.
+        guard case .pending(let p2) = policy.requestAccess(r, now: t0.addingTimeInterval(91)) else { return XCTFail() }
         XCTAssertEqual(p2.id, "ap2")
         // Approving an expired window after the fact fails.
-        let late = policy.resolve(approvalId: "ap2", decision: .allow, now: t0.addingTimeInterval(62.5))
+        let late = policy.resolve(approvalId: "ap2", decision: .allow, now: t0.addingTimeInterval(122.5))
         if case .expired(let id) = late { XCTAssertEqual(id, "ap2") } else { XCTFail("expected expired") }
-        XCTAssertNil(policy.currentPending(now: t0.addingTimeInterval(62.6)))
+        XCTAssertNil(policy.currentPending(now: t0.addingTimeInterval(122.6)))
+        // resolve(expired) also starts a cooldown.
+        guard case .cooldown(let cd2) = policy.requestAccess(req("r9"), now: t0.addingTimeInterval(123)) else { return XCTFail("expected cooldown after resolve-expired") }
+        XCTAssertEqual(cd2.previousReason, "approval_expired")
     }
 
     func testDenySticksForSameRequestUntilRequestChanges() {
@@ -440,9 +447,59 @@ final class PolicyTests: XCTestCase {
         guard case .denied(let reason2) = policy.requestAccess(r, now: t0.addingTimeInterval(2)) else { return XCTFail() }
         XCTAssertEqual(reason2, "user_denied")
         XCTAssertNil(policy.currentPending(now: t0.addingTimeInterval(2)))
-        // A new range is a new request → new window.
-        guard case .pending(let p2) = policy.requestAccess(req("r2"), now: t0.addingTimeInterval(3)) else { return XCTFail() }
+        // v0.3: a new range from the same (recipient, session) hits the cooldown, no window.
+        guard case .cooldown(let cd) = policy.requestAccess(req("r2"), now: t0.addingTimeInterval(3)) else { return XCTFail("expected cooldown") }
+        XCTAssertEqual(cd.previousReason, "user_denied")
+        // The exact denied request still reports user_denied, not the cooldown.
+        guard case .denied(let reason3) = policy.requestAccess(r, now: t0.addingTimeInterval(4)) else { return XCTFail() }
+        XCTAssertEqual(reason3, "user_denied")
+        // At the cooldown boundary (denied at t0+1, +60 s) a new range opens a window.
+        guard case .pending(let p2) = policy.requestAccess(req("r2"), now: t0.addingTimeInterval(61)) else { return XCTFail() }
         XCTAssertEqual(p2.id, "ap2")
+    }
+
+    func testCooldownDoesNotAffectOtherRecipientOrSession() {
+        let policy = PolicyManager(ttl: 30)
+        guard case .pending = policy.requestAccess(req("r1"), now: t0) else { return XCTFail() }
+        _ = policy.resolve(approvalId: "ap1", decision: .deny, now: t0.addingTimeInterval(1))
+        // Different recipient, same session: unaffected.
+        guard case .pending(let p2) = policy.requestAccess(req("r2", recipient: "codex"), now: t0.addingTimeInterval(2)) else { return XCTFail("other recipient must not be cooled down") }
+        _ = policy.resolve(approvalId: p2.id, decision: .allow, now: t0.addingTimeInterval(3))
+        guard case .granted = policy.requestAccess(req("r2", recipient: "codex"), now: t0.addingTimeInterval(4)) else { return XCTFail() }
+        // Different session, same recipient: unaffected.
+        let otherSession = AudioRequest(recipient: "claude", sessionId: "s2", rangeId: "r3", durationMs: 4000)
+        guard case .pending = policy.requestAccess(otherSession, now: t0.addingTimeInterval(5)) else { return XCTFail("other session must not be cooled down") }
+    }
+
+    func testCooldownClearedByAllowCancelAllAndModeChange() {
+        // cancelAll (stop_and_clear / epoch) clears.
+        let p1 = PolicyManager(ttl: 30)
+        guard case .pending = p1.requestAccess(req("r1"), now: t0) else { return XCTFail() }
+        _ = p1.resolve(approvalId: "ap1", decision: .deny, now: t0.addingTimeInterval(1))
+        p1.cancelAll()
+        guard case .pending = p1.requestAccess(req("r2"), now: t0.addingTimeInterval(2)) else { return XCTFail("cancelAll must clear cooldown") }
+        // Policy mode change clears.
+        let p2 = PolicyManager(ttl: 30)
+        guard case .pending = p2.requestAccess(req("r1"), now: t0) else { return XCTFail() }
+        _ = p2.resolve(approvalId: "ap1", decision: .deny, now: t0.addingTimeInterval(1))
+        p2.mode = .measureOnly
+        p2.mode = .approvalRequired
+        guard case .pending = p2.requestAccess(req("r2"), now: t0.addingTimeInterval(2)) else { return XCTFail("mode change must clear cooldown") }
+        // A successful allow+grant for the pair clears any cooldown recorded for it.
+        let p3 = PolicyManager(ttl: 30, cooldown: 60)
+        guard case .pending = p3.requestAccess(req("r1"), now: t0) else { return XCTFail() }
+        _ = p3.resolve(approvalId: "ap1", decision: .allow, now: t0.addingTimeInterval(1))
+        guard case .granted = p3.requestAccess(req("r1"), now: t0.addingTimeInterval(2)) else { return XCTFail() }
+        XCTAssertNil(p3.currentCooldown(recipient: "claude", sessionId: "s1", now: t0.addingTimeInterval(2)))
+    }
+
+    func testCooldownParameterIsInjectable() {
+        let policy = PolicyManager(ttl: 30, cooldown: 5)
+        guard case .pending = policy.requestAccess(req("r1"), now: t0) else { return XCTFail() }
+        _ = policy.resolve(approvalId: "ap1", decision: .deny, now: t0.addingTimeInterval(1))
+        guard case .cooldown = policy.requestAccess(req("r2"), now: t0.addingTimeInterval(5)) else { return XCTFail() }
+        guard case .pending = policy.requestAccess(req("r2"), now: t0.addingTimeInterval(6)) else { return XCTFail("5 s cooldown must elapse") }
+        XCTAssertEqual(ALApprovalCooldownSeconds, 60)
     }
 
     func testMeasureOnlyModeDeniesRawAudio() {

@@ -15,6 +15,7 @@ public let ALMaxMeasureWindows = 120
 public let ALMaxAudioMs = 8000
 public let ALDefaultAudioMs = 4000
 public let ALApprovalTTLSeconds = 30
+public let ALApprovalCooldownSeconds = 60  // v0.3 re-prompt cooldown after expiry/denial
 public let ALAuditRetentionDays = 7
 public let ALStopGraceSeconds = 1.0          // silence gap that ends a playback pass
 public let ALDiscardAfterStopSeconds = 60.0  // stopped buffer is discarded after 60 s

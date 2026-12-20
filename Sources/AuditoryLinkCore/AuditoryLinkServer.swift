@@ -22,6 +22,8 @@ public final class AuditoryLinkServer {
     /// SEC-01/02/05 (v0.2): registered recipient aliases + default-deny option for unknown aliases.
     public var recipients: RecipientRegistry
     public var includeConsentKeyInEndpoint: Bool
+    /// Policy wall clock (approval TTL / cooldown). Injectable for tests.
+    public let policyNow: () -> Date
     public private(set) var port: UInt16 = 0
     public private(set) var captureState: CaptureState = .stopped
     public private(set) var currentSource: CaptureSourceInfo? = nil
@@ -41,13 +43,16 @@ public final class AuditoryLinkServer {
     public init(homeDirectory: URL = EndpointStore.defaultHomeDirectory(),
                 token: String? = nil,
                 policyTTL: TimeInterval = Double(ALApprovalTTLSeconds),
+                policyCooldown: TimeInterval = Double(ALApprovalCooldownSeconds),
+                policyNow: @escaping () -> Date = Date.init,
                 clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime },
                 recipientRegistry: RecipientRegistry? = nil) throws {
         self.homeDirectory = homeDirectory
         try EndpointStore.ensureDirectory(homeDirectory)
         self.recipients = recipientRegistry ?? RecipientRegistry.load(home: homeDirectory)
         self.engine = SessionEngine(clock: clock)
-        self.policy = PolicyManager(ttl: policyTTL)
+        self.policyNow = policyNow
+        self.policy = PolicyManager(ttl: policyTTL, cooldown: policyCooldown)
         self.audit = AuditLog(fileURL: EndpointStore.auditURL(home: homeDirectory))
         self.token = token ?? alRandomToken(bytes: 32)
         self.consentKey = alRandomToken(bytes: 24)
@@ -118,8 +123,8 @@ public final class AuditoryLinkServer {
     }
 
     public func resolveConsent(approvalId: String, decision: ConsentDecision) -> ConsentResolveResult {
-        let pendingRecipient = policy.currentPending()?.request.recipient
-        let result = policy.resolve(approvalId: approvalId, decision: decision)
+        let pendingRecipient = policy.currentPending(now: policyNow())?.request.recipient
+        let result = policy.resolve(approvalId: approvalId, decision: decision, now: policyNow())
         switch result {
         case .allowed(let id):
             audit.log(event: "consent", tool: "get_audio", recipient: pendingRecipient, result: "allowed", reason: "user_approved")
@@ -234,13 +239,16 @@ public final class AuditoryLinkServer {
         let source = currentSource
         stateLock.unlock()
         let mode = policy.mode
-        let pending = policy.currentPending()
+        let now = policyNow()
+        let pending = policy.currentPending(now: now)
+        let cooldown = policy.currentCooldown(recipient: recipient, sessionId: snap.sessionId, now: now)
 
         var audio: [String: Any] = [
             "supported": true,
             "policy": mode.rawValue,
             "requires_one_time_approval": mode == .approvalRequired,
             "approval_ttl_seconds": ALApprovalTTLSeconds,
+            "approval_cooldown_seconds": Int(policy.cooldownSeconds),
             "default_duration_ms": ALDefaultAudioMs,
             "min_duration_ms": ALWindowMs,
             "max_duration_ms": ALMaxAudioMs,
@@ -252,13 +260,22 @@ public final class AuditoryLinkServer {
             "bit_depth": 16
         ]
         audio["available"] = (state == .capturing && mode == .approvalRequired)
+        if let cd = cooldown {
+            audio["approval_cooldown"] = [
+                "until": alISO8601(cd.until),
+                "remaining_seconds": cd.remainingSeconds(now: now),
+                "reason": cd.previousReason
+            ] as [String: Any]
+        } else {
+            audio["approval_cooldown"] = NSNull()
+        }
 
         var pendingObj: Any = NSNull()
         if let p = pending {
             pendingObj = [
                 "approval_id": p.id,
                 "expires_at": alISO8601(p.expiresAt),
-                "remaining_seconds": p.remainingSeconds(),
+                "remaining_seconds": p.remainingSeconds(now: now),
                 "recipient": p.request.recipient,
                 "range_id": p.request.rangeId,
                 "duration_ms": p.request.durationMs
@@ -424,7 +441,7 @@ public final class AuditoryLinkServer {
         let truncated = explicitDuration != nil && requested > record.durationMs
         let audioRequest = AudioRequest(recipient: recipient, sessionId: sessionId, rangeId: rangeId, durationMs: effective)
 
-        switch policy.requestAccess(audioRequest) {
+        switch policy.requestAccess(audioRequest, now: policyNow()) {
         case .denied(let reason):
             audit.log(event: "request", tool: "get_audio", recipient: recipient, requestId: requestId, durationMs: effective, result: "denied", reason: reason, errorCode: ALErrorCode.policyDenied.rawValue)
             let message: String
@@ -436,6 +453,11 @@ public final class AuditoryLinkServer {
                 message = "원음 전송이 거절되었습니다."
             }
             throw ALError(.policyDenied, message, details: ["reason": reason, "retryable": reason == "approval_expired"])
+
+        case .cooldown(let cd):
+            let now = policyNow()
+            audit.log(event: "request", tool: "get_audio", recipient: recipient, requestId: requestId, durationMs: effective, result: "denied", reason: "approval_cooldown", errorCode: ALErrorCode.policyDenied.rawValue)
+            throw ALError(.policyDenied, "원음 승인 요청이 최근에 만료되었거나 거절되어 잠시 다시 요청할 수 없습니다. \(cd.remainingSeconds(now: now))초 뒤에 다시 시도하세요.", details: ["reason": "approval_cooldown", "retry_after_seconds": cd.remainingSeconds(now: now), "cooldown_until": alISO8601(cd.until), "previous_reason": cd.previousReason, "retryable": true])
 
         case .pendingBusy(let existing):
             audit.log(event: "request", tool: "get_audio", recipient: recipient, requestId: requestId, durationMs: effective, result: "pending", reason: "another_request_pending", errorCode: ALErrorCode.approvalPending.rawValue)

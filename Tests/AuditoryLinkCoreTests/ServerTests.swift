@@ -2,10 +2,10 @@ import XCTest
 @testable import AuditoryLinkCore
 
 final class ServerTests: XCTestCase {
-    private func makeServer(ttl: TimeInterval = 30) throws -> (server: AuditoryLinkServer, clock: FakeClock, home: URL) {
+    private func makeServer(ttl: TimeInterval = 30, cooldown: TimeInterval = Double(ALApprovalCooldownSeconds), policyNow: @escaping () -> Date = Date.init) throws -> (server: AuditoryLinkServer, clock: FakeClock, home: URL) {
         let clock = FakeClock()
         let home = makeTempHome()
-        let server = try AuditoryLinkServer(homeDirectory: home, policyTTL: ttl, clock: { clock.now })
+        let server = try AuditoryLinkServer(homeDirectory: home, policyTTL: ttl, policyCooldown: cooldown, policyNow: policyNow, clock: { clock.now })
         server.includeConsentKeyInEndpoint = true
         _ = try server.start()
         return (server, clock, home)
@@ -262,6 +262,32 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(errorCode(denied.json), "POLICY_DENIED")
         XCTAssertEqual(errorDetails(denied.json)["reason"] as? String, "user_denied")
 
+        // 7b) v0.3: a new range from the same (recipient, session) hits the 60 s
+        // cooldown instead of opening a window; cancelAll (epoch/stop) clears it.
+        let measureCd = await httpCall(server: server, method: "POST", path: "/v1/measure", body: ["session_id": sid, "duration_ms": 250])
+        let rangeCd = measureCd.json["range_id"] as? String ?? ""
+        let cooled = await httpCall(server: server, method: "POST", path: "/v1/audio", body: ["session_id": sid, "range_id": rangeCd, "duration_ms": 250])
+        XCTAssertEqual(cooled.status, 403)
+        XCTAssertEqual(errorCode(cooled.json), "POLICY_DENIED")
+        let cdDetails = errorDetails(cooled.json)
+        XCTAssertEqual(cdDetails["reason"] as? String, "approval_cooldown")
+        XCTAssertEqual(cdDetails["previous_reason"] as? String, "user_denied")
+        XCTAssertEqual(cdDetails["retryable"] as? Bool, true)
+        XCTAssertGreaterThan(cdDetails["retry_after_seconds"] as? Int ?? 0, 0)
+        XCTAssertNotNil(cdDetails["cooldown_until"] as? String)
+        let capCd = await httpCall(server: server, method: "GET", path: "/v1/capabilities")
+        let audioCd = capCd.json["audio"] as? [String: Any] ?? [:]
+        XCTAssertEqual(audioCd["approval_cooldown_seconds"] as? Int, 60)
+        let cdObj = audioCd["approval_cooldown"] as? [String: Any] ?? [:]
+        XCTAssertEqual(cdObj["reason"] as? String, "user_denied")
+        XCTAssertGreaterThan(cdObj["remaining_seconds"] as? Int ?? 0, 0)
+        XCTAssertNotNil(cdObj["until"] as? String)
+        let cdAudit = server.audit.readEntries().filter { ($0["reason"] as? String) == "approval_cooldown" }
+        XCTAssertEqual(cdAudit.count, 1)
+        XCTAssertEqual(cdAudit.first?["result"] as? String, "denied")
+        XCTAssertEqual(cdAudit.first?["error_code"] as? String, "POLICY_DENIED")
+        server.policy.cancelAll()
+
         // 8) New range → new approval window works with explicit duration
         let measure2 = await httpCall(server: server, method: "POST", path: "/v1/measure", body: ["session_id": sid, "duration_ms": 250])
         let range2 = measure2.json["range_id"] as? String ?? ""
@@ -319,10 +345,12 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(errorCode(expired.json), "POLICY_DENIED")
         XCTAssertEqual(errorDetails(expired.json)["reason"] as? String, "approval_expired")
 
-        // A fresh request opens a new window.
+        // v0.3: the next request hits the cooldown instead of opening a new window.
         let fresh = await httpCall(server: server, method: "POST", path: "/v1/audio", body: ["session_id": sid, "range_id": rangeId])
-        XCTAssertEqual(fresh.status, 409)
-        XCTAssertEqual(errorCode(fresh.json), "APPROVAL_PENDING")
+        XCTAssertEqual(fresh.status, 403)
+        XCTAssertEqual(errorCode(fresh.json), "POLICY_DENIED")
+        XCTAssertEqual(errorDetails(fresh.json)["reason"] as? String, "approval_cooldown")
+        XCTAssertEqual(errorDetails(fresh.json)["previous_reason"] as? String, "approval_expired")
     }
 
     func testMeasureOnlyPolicyBlocksAudioButNotSpectrogram() async throws {
@@ -512,5 +540,43 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(buffer["available_ms"] as? Int, 0)
         let resolve = await httpCall(server: server, method: "POST", path: "/v1/consent/respond", body: ["approval_id": "ap1", "decision": "allow"], extraHeaders: ["X-AuditoryLink-Consent-Key": server.consentKey])
         XCTAssertEqual(resolve.status, 404, "pending approval no longer exists after discard")
+    }
+
+    func testCooldownBoundaryWithInjectedPolicyClock() async throws {
+        final class FakeDate { var now = Date(timeIntervalSince1970: 1_700_000_000) }
+        let fake = FakeDate()
+        let (server, clock, _) = try makeServer(ttl: 30, policyNow: { fake.now })
+        defer { server.stop() }
+        let sid = server.beginSession(source: systemSource())
+        feedSine(engine: server.engine, seconds: 1.0, startAt: 0)
+        clock.now = 1.0
+        let measure = await httpCall(server: server, method: "POST", path: "/v1/measure", body: ["session_id": sid, "duration_ms": 500])
+        let rangeId = measure.json["range_id"] as? String ?? ""
+        let pending = await httpCall(server: server, method: "POST", path: "/v1/audio", body: ["session_id": sid, "range_id": rangeId])
+        XCTAssertEqual(errorCode(pending.json), "APPROVAL_PENDING")
+
+        // Expire the window: first response is approval_expired and starts the cooldown.
+        fake.now = fake.now.addingTimeInterval(31)
+        let expired = await httpCall(server: server, method: "POST", path: "/v1/audio", body: ["session_id": sid, "range_id": rangeId])
+        XCTAssertEqual(expired.status, 403)
+        XCTAssertEqual(errorDetails(expired.json)["reason"] as? String, "approval_expired")
+
+        // 30 s into the cooldown: still denied, retry_after_seconds counts down.
+        fake.now = fake.now.addingTimeInterval(30)
+        let cooled = await httpCall(server: server, method: "POST", path: "/v1/audio", body: ["session_id": sid, "range_id": rangeId])
+        XCTAssertEqual(cooled.status, 403)
+        XCTAssertEqual(errorDetails(cooled.json)["reason"] as? String, "approval_cooldown")
+        XCTAssertEqual(errorDetails(cooled.json)["retry_after_seconds"] as? Int, 30)
+        XCTAssertEqual(errorDetails(cooled.json)["previous_reason"] as? String, "approval_expired")
+
+        // Exactly at the boundary a fresh window opens with a new approval_id.
+        fake.now = fake.now.addingTimeInterval(30)
+        let fresh = await httpCall(server: server, method: "POST", path: "/v1/audio", body: ["session_id": sid, "range_id": rangeId])
+        XCTAssertEqual(fresh.status, 409)
+        XCTAssertEqual(errorCode(fresh.json), "APPROVAL_PENDING")
+        XCTAssertEqual(errorDetails(fresh.json)["approval_id"] as? String, "ap2")
+        let cap = await httpCall(server: server, method: "GET", path: "/v1/capabilities")
+        let audio = cap.json["audio"] as? [String: Any] ?? [:]
+        XCTAssertTrue(audio["approval_cooldown"] is NSNull)
     }
 }

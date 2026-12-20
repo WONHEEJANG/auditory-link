@@ -123,7 +123,7 @@ public final class MCPEngine {
                 "protocolVersion": negotiatedProtocolVersion,
                 "capabilities": ["tools": ["listChanged": false]],
                 "serverInfo": ["name": MCPEngine.serverName, "version": MCPEngine.serverVersion],
-                "instructions": "Auditory Link는 DAW에서 재생 중인 오디오의 최근 30초를 측정해 기존 AI 에이전트에 전달하는 로컬 MCP 서버입니다. 순서: get_capabilities → get_session → measure_range → (필요 시) get_audio 또는 get_spectrogram. get_audio(원음 WAV)는 사용자의 1회 승인이 필요하며, 승인 전 호출은 isError:true와 error.code=APPROVAL_PENDING을 반환합니다. 사용자가 앱 승인 창에서 허용한 뒤 30초 안에 같은 인자로 다시 호출하세요. 오류 코드: NO_SIGNAL, NOT_ENOUGH_AUDIO, STALE_RANGE, POLICY_DENIED, APPROVAL_PENDING, UNSUPPORTED, TOO_LARGE. 실제 트랙 이름·파일 경로는 절대 제공되지 않습니다."
+                "instructions": "Auditory Link는 DAW에서 재생 중인 오디오의 최근 30초를 측정해 기존 AI 에이전트에 전달하는 로컬 MCP 서버입니다. 순서: get_capabilities → get_session → measure_range → (필요 시) get_audio 또는 get_spectrogram. get_audio(원음 WAV)는 사용자의 1회 승인이 필요하며, 승인 전 호출은 isError:true와 error.code=APPROVAL_PENDING을 반환합니다. 사용자가 앱 승인 창에서 허용한 뒤 30초 안에 같은 인자로 다시 호출하세요. 승인 요청이 만료되거나 거절되면 같은 수신처·세션은 60초 쿨다운에 들어가, 그 동안 get_audio는 새 승인 창 없이 POLICY_DENIED(reason=approval_cooldown, retry_after_seconds 포함)를 반환하므로 retry_after_seconds 뒤에 다시 시도하세요. 오류 코드: NO_SIGNAL, NOT_ENOUGH_AUDIO, STALE_RANGE, POLICY_DENIED, APPROVAL_PENDING, UNSUPPORTED, TOO_LARGE. 실제 트랙 이름·파일 경로는 절대 제공되지 않습니다."
             ]
             return response(id: idAny, result: result)
 
@@ -205,7 +205,7 @@ public final class MCPEngine {
         ],
         [
             "name": "get_audio",
-            "description": "measure_range로 만든 range_id의 원음 WAV(48 kHz, 16-bit PCM 스테레오)를 MCP audio 콘텐츠로 반환합니다. duration_ms를 생략하면 max(4000ms)까지 요청하며, 최대 8000ms입니다(250 단위). 원음은 매 전송마다 사용자의 1회 승인이 필요합니다: 첫 호출은 isError:true, error.code=APPROVAL_PENDING(approval_id·만료 시각 포함)을 반환하므로, 사용자에게 Auditory Link 메뉴 막대 승인 창에서 '한 번 허용'을 눌러 달라고 안내한 뒤 같은 인자로 다시 호출하세요. 거절·만료 시 POLICY_DENIED, 정책이 '원음 차단'이면 POLICY_DENIED를 반환합니다. 승인 없이 오디오를 전송하지 않습니다.",
+            "description": "measure_range로 만든 range_id의 원음 WAV(48 kHz, 16-bit PCM 스테레오)를 MCP audio 콘텐츠로 반환합니다. duration_ms를 생략하면 max(4000ms)까지 요청하며, 최대 8000ms입니다(250 단위). 원음은 매 전송마다 사용자의 1회 승인이 필요합니다: 첫 호출은 isError:true, error.code=APPROVAL_PENDING(approval_id·만료 시각 포함)을 반환하므로, 사용자에게 Auditory Link 메뉴 막대 승인 창에서 '한 번 허용'을 눌러 달라고 안내한 뒤 같은 인자로 다시 호출하세요. 거절·만료 시 POLICY_DENIED를 반환하고, 같은 수신처·세션은 60초 쿨다운에 들어갑니다(쿨다운 중 재호출은 새 승인 창 없이 POLICY_DENIED, details.reason=approval_cooldown, retry_after_seconds·cooldown_until·previous_reason 포함 — 그 시간이 지난 뒤 다시 시도). 정책이 '원음 차단'이면 POLICY_DENIED를 반환합니다. 승인 없이 오디오를 전송하지 않습니다.",
             "inputSchema": [
                 "type": "object",
                 "properties": [
