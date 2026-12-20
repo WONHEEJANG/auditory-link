@@ -233,7 +233,7 @@ check(abs(db_diff - (-6.02)) <= 0.2, "QA-04 WAV right channel is %.2f dB below l
 res, pend2 = tool("get_audio", {"session_id": sid, "range_id": range_id})
 check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "APPROVAL_PENDING",
       "second get_audio needs a new approval (single use)")
-status, cons2 = http("POST", "/v1/consent/respond", {"approval_id": pend2["structuredContent"]["details"]["approval_id"], "decision": "deny"},
+status, cons2 = http("POST", "/v1/consent/respond", {"approval_id": res["structuredContent"]["details"]["approval_id"], "decision": "deny"},
                      headers={"X-AuditoryLink-Consent-Key": ep["consentKey"]})
 check(status == 200 and cons2.get("resolved") == "denied", "consent deny -> resolved denied")
 res, denied = tool("get_audio", {"session_id": sid, "range_id": range_id})
