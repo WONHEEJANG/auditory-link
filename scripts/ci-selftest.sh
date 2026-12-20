@@ -5,6 +5,7 @@
 #   3. drive it through the real auditory-link-mcp stdio process (ci_driver.py)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+ROOT="$(pwd)"
 
 CONFIG="${1:-release}"
 swift build -c "$CONFIG"
@@ -38,6 +39,9 @@ export AUDITORY_LINK_HOME="$TMP/home"
 export AUDITORY_LINK_TEST_WAV="$TMP/input.wav"
 export AUDITORY_LINK_HEADLESS=1
 export AUDITORY_LINK_TEST_MODE=1
+# v0.4: exercise the real REAPER .rpp parser + rich get_session/get_track_detail/get_midi_notes
+# through the real MCP stdio process in the headless end-to-end self-test.
+export AUDITORY_LINK_DAW_PROJECT="$ROOT/scripts/fixtures/selftest_project.rpp"
 
 "$APP_BIN" &
 APP_PID=$!

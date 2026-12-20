@@ -20,6 +20,7 @@ let package = Package(
                 .linkedFramework("CoreText"),
                 .linkedFramework("ImageIO"),
                 .linkedFramework("Network"),
+                .linkedFramework("AppKit"),
             ]
         ),
         .executableTarget(

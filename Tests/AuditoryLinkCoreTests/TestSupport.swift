@@ -123,6 +123,98 @@ func makeTempHome() -> URL {
     return home
 }
 
+func makeTempDirectory() -> URL {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("al-daw-test-\(UUID().uuidString)", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir
+}
+
+func writeTempFileData(_ data: Data, name: String) -> URL {
+    let dir = makeTempDirectory()
+    let url = dir.appendingPathComponent(name)
+    try? data.write(to: url)
+    return url
+}
+
+func writeTempFileText(_ text: String, name: String) -> URL {
+    return writeTempFileData(Data(text.utf8), name: name)
+}
+
+/// Compresses data with /usr/bin/gzip -c so tests can build real gzip .als fixtures.
+func testGzip(_ data: Data) -> Data {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
+    process.arguments = ["-c"]
+    let inPipe = Pipe()
+    let outPipe = Pipe()
+    process.standardInput = inPipe
+    process.standardOutput = outPipe
+    process.standardError = FileHandle.nullDevice
+    do {
+        try process.run()
+    } catch {
+        return data
+    }
+    inPipe.fileHandleForWriting.write(data)
+    try? inPipe.fileHandleForWriting.close()
+    let out = outPipe.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    return process.terminationStatus == 0 ? out : data
+}
+
+func testXMLPlist(_ object: Any) -> Data {
+    return (try? PropertyListSerialization.data(fromPropertyList: object, format: .xml, options: 0)) ?? Data()
+}
+
+final class FakeDAWHTTPTransport: DAWHTTPTransport {
+    var getHandler: (URL) -> DAWHTTPResponse = { _ in DAWHTTPResponse(status: 0, body: Data(), error: "no handler") }
+    var postHandler: (URL, [String: Any]) -> DAWHTTPResponse = { _, _ in DAWHTTPResponse(status: 0, body: Data(), error: "no handler") }
+    var requestedURLs: [String] = []
+
+    func get(_ url: URL, timeout: TimeInterval) -> DAWHTTPResponse {
+        requestedURLs.append(url.absoluteString)
+        return getHandler(url)
+    }
+
+    func postJSON(_ url: URL, body: [String: Any], timeout: TimeInterval) -> DAWHTTPResponse {
+        requestedURLs.append(url.absoluteString)
+        return postHandler(url, body)
+    }
+}
+
+final class FakeOSCTransport: OSCDatagramTransport {
+    var handler: (OSCMessage) -> OSCMessage? = { _ in nil }
+    var sent: [OSCMessage] = []
+
+    func exchange(_ data: Data, host: String, port: UInt16, timeout: TimeInterval) -> Data? {
+        guard let msg = OSCMessage.decode(data) else { return nil }
+        sent.append(msg)
+        guard let reply = handler(msg) else { return nil }
+        return reply.encoded()
+    }
+}
+
+final class FakeLogicDetector: LogicProcessDetecting {
+    var info: LogicProcessInfo
+    init(_ info: LogicProcessInfo = LogicProcessInfo()) { self.info = info }
+    func detect() -> LogicProcessInfo { return info }
+}
+
+final class FakeProToolsDetector: ProToolsProcessDetecting {
+    var info: ProToolsProcessInfo
+    init(_ info: ProToolsProcessInfo = ProToolsProcessInfo()) { self.info = info }
+    func detect() -> ProToolsProcessInfo { return info }
+}
+
+final class FakePTSLTransport: PTSLTransport {
+    var handler: (String, [String: Any]) -> PTSLResponse = { _, _ in PTSLResponse(ok: false, error: "not configured") }
+    var commands: [String] = []
+    func send(command: String, request: [String: Any], timeout: TimeInterval) -> PTSLResponse {
+        commands.append(command)
+        return handler(command, request)
+    }
+}
+
 func pngDimensions(_ data: Data) -> (width: Int, height: Int)? {
     let bytes = [UInt8](data)
     guard bytes.count >= 24 else { return nil }

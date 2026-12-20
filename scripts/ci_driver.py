@@ -37,7 +37,7 @@ mcp_bin = sys.argv[2]
 with open(endpoint_path) as f:
     ep = json.load(f)
 base = "http://%s:%d" % (ep["host"], ep["port"])
-check(ep.get("version") == "0.3", "endpoint.json version 0.3")
+check(ep.get("version") == "0.4", "endpoint.json version 0.4")
 check(len(ep.get("token", "")) >= 40, "endpoint.json carries a per-install token")
 check(ep.get("consentKey") is not None, "endpoint.json has test-mode consent key")
 
@@ -137,26 +137,118 @@ ping = rpc("ping")
 check("result" in ping, "MCP ping answered after notification")
 tools_list = rpc("tools/list")
 tool_names = sorted(t["name"] for t in tools_list["result"]["tools"])
-expected_tools = sorted(["get_capabilities", "get_session", "measure_range", "get_audio", "get_spectrogram", "stop_and_clear"])
-check(tool_names == expected_tools, "tools/list has 6 tools: %s" % tool_names)
+expected_tools = sorted(["get_capabilities", "get_session", "get_track_detail", "get_midi_notes", "measure_range", "get_audio", "get_spectrogram", "stop_and_clear"])
+check(tool_names == expected_tools, "tools/list has 8 tools: %s" % tool_names)
 
 # get_capabilities
 res, capm = tool("get_capabilities")
-check(res.get("isError") is False and capm.get("version") == "0.3", "get_capabilities ok, version 0.3")
+check(res.get("isError") is False and capm.get("version") == "0.4", "get_capabilities ok, version 0.4")
 check(capm.get("state") == "capturing", "get_capabilities state capturing")
 check(capm["audio"]["policy"] == "approval_required" and capm["audio"]["max_duration_ms"] == 8000,
       "audio policy approval_required, max 8000 ms")
 check(capm["measurement"]["max_windows"] == 120 and capm["measurement"]["window_ms"] == 250, "measurement 250 ms x 120")
 check(capm["spectrogram"]["width"] == 1024 and capm["spectrogram"]["height"] == 256, "spectrogram 1024x256")
-check(capm["session_adapter"]["daw_session_supported"] is False, "DAW session adapter reported unsupported")
+sa = capm["session_adapter"]
+check(sa["daw_session_supported"] is True and sa["daw"] == "reaper" and sa["active_adapter"] == "reaper",
+      "DAW session adapter connected: reaper (.rpp project)")
+check(sa["connected_adapter"]["id"] == "reaper" and sa["connected_adapter"]["source"] == "project_file",
+      "connected adapter reaper via project_file")
+check("midi_notes" in sa["supported_data"] and "plugin_parameters" in sa["supported_data"],
+      "supported_data advertises MIDI notes, plugin parameters")
+check(len(sa["adapters"]) == 4 and any(a["id"] == "reaper" and a["connected"] for a in sa["adapters"]),
+      "adapters status lists reaper connected among 4 adapters")
 
-# get_session
+# get_session (summary)
 res, sess = tool("get_session")
 sid = sess.get("session_id", "")
 check(res.get("isError") is False and sid.startswith("s"), "get_session returns session_id %s" % sid)
-check(sess["tracks"][0]["alias"] == "Main Mix" and sess["tracks"][0]["signal_available"] is False,
-      "tracks contain alias only, signal_available false")
+check(sess.get("detail") == "summary", "get_session default detail summary")
+daw = sess.get("daw") or {}
+check(daw.get("adapter") == "reaper" and daw.get("daw_name") == "REAPER", "daw adapter reaper / REAPER")
+check(daw.get("project_name") == "Selftest Song" and daw.get("format") == "rpp",
+      "project name/format parsed from .rpp")
+check(abs(daw.get("tempo_bpm", 0) - 128.0) < 0.001, "tempo 128 bpm")
+check(daw.get("time_signature") == {"numerator": 4, "denominator": 4}, "time signature 4/4")
+check(daw.get("sample_rate_hz") == 48000, "sample rate 48000")
+check(abs(daw["playhead"]["seconds"] - 6.5) < 0.001, "playhead 6.5 s (CURSOR)")
+check(daw["selection"]["start_seconds"] == 4 and daw["selection"]["end_seconds"] == 12, "time selection 4..12 s")
+check(daw["loop"]["enabled"] is True and daw["loop"]["start_seconds"] == 4, "loop enabled with range")
+check(len(daw["markers"]) == 2 and sorted(m["kind"] for m in daw["markers"]) == ["marker", "region"],
+      "markers + region parsed")
+check(daw["master"]["volume_db"] == -6.02 and len(daw["master"]["plugins"]) == 1,
+      "master bus volume -6.02 dB and plugin chain parsed")
+check(daw["master"]["plugins"][0]["name"] == "Master Limiter", "master plugin name parsed")
+tracks = sess["tracks"]
+check(sess["track_count"] == 2 and tracks[0]["name"] == "Lead" and tracks[0]["alias"] == "Audio 1",
+      "track 1 Lead / alias Audio 1")
+check(tracks[0]["soloed"] is True and tracks[0]["armed"] is True and tracks[0]["volume_db"] == -6.02 and tracks[0]["pan"] == -0.2,
+      "track 1 soloed/armed/volume/pan")
+check(tracks[0]["plugin_names"] == ["ReaComp"] and tracks[0]["clip_count"] == 1, "track 1 plugin/clip summary")
+check(tracks[1]["name"] == "Synth" and tracks[1]["type"] == "instrument" and tracks[1]["midi_note_count"] == 3,
+      "track 2 Synth instrument with 3 MIDI notes")
 check("snapshot_id" in sess and "observed_at" in sess and "transport" in sess, "session has snapshot/observed_at/transport")
+
+# get_session full, filtered to one track
+res, full = tool("get_session", {"detail": "full", "track_ids": [tracks[0]["id"]]})
+check(res.get("isError") is False and full["track_count"] == 1 and full["tracks"][0]["name"] == "Lead",
+      "get_session detail=full + track_ids filter")
+t0 = full["tracks"][0]
+p0 = t0["plugins"][0]
+check(len(t0["plugins"]) == 1 and p0["name"] == "ReaComp" and p0["manufacturer"] == "Cockos" and p0["format"] == "VST3",
+      "full track plugins: ReaComp / Cockos / VST3")
+check(p0["parameters"][0]["name"] == "Threshold" and p0["parameters"][0]["max"] == 100,
+      "plugin PARMENV parameter Threshold parsed")
+check(len(t0["sends"]) == 1 and t0["sends"][0]["destination"] == "Synth" and t0["sends"][0]["pre_fader"] is False
+      and abs(t0["sends"][0]["level_db"] - (-6.02)) <= 0.05, "AUXRECV mapped as send to Synth -6.02 dB post-fader")
+check(len(t0["clips"]) == 1 and t0["clips"][0]["name"] == "Lead Vocal.wav" and t0["clips"][0]["type"] == "audio"
+      and t0["clips"][0]["source_file"] == "Audio/Lead Vocal.wav", "audio clip parsed with source file")
+check(len(t0["automation"]) >= 2, "track + plugin parameter automation lanes present")
+res, bad_detail = tool("get_session", {"detail": "weird"})
+check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "BAD_REQUEST",
+      "get_session invalid detail -> BAD_REQUEST")
+
+# get_track_detail (track 2 Synth, include notes)
+res, td = tool("get_track_detail", {"track_index": 2, "include_notes": True, "note_limit": 10})
+check(res.get("isError") is False and td["track"]["name"] == "Synth", "get_track_detail track_index 2 = Synth")
+st = td["track"]
+check(len(st["plugins"]) == 1 and st["plugins"][0]["name"] == "Lite Synth" and st["plugins"][0]["format"] == "JS"
+      and st["plugins"][0]["manufacturer"] == "Cockos", "JS plugin parsed")
+check(len(st["plugins"][0]["parameters"]) == 2 and st["plugins"][0]["parameters"][0]["value"] == 0.5,
+      "JS slider parameters parsed")
+check(st["notes_returned"] == 3 and st["notes_columns"] == ["pitch", "velocity", "startBeat", "durationBeats", "channel"],
+      "get_track_detail include_notes returns 3 notes")
+res, td_bad = tool("get_track_detail", {})
+check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "BAD_REQUEST",
+      "get_track_detail missing identifier -> BAD_REQUEST")
+res, td_missing = tool("get_track_detail", {"track_index": 99})
+check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "NOT_FOUND",
+      "get_track_detail missing track -> NOT_FOUND")
+
+# get_midi_notes
+expected_start = 2.0 * 128.0 / 60.0
+res, mn = tool("get_midi_notes", {"track_index": 2})
+check(res.get("isError") is False and mn["total_notes"] == 3 and mn["returned"] == 3 and mn["has_more"] is False,
+      "get_midi_notes returns all 3 notes")
+check(mn["columns"] == ["pitch", "velocity", "startBeat", "durationBeats", "channel"], "MIDI note columns")
+notes = mn["notes"]
+check([n[0] for n in notes] == [60, 64, 67], "note pitches 60/64/67")
+check(notes[0][1] == 100 and notes[0][4] == 1 and notes[1][4] == 2 and notes[1][1] == 127 and notes[2][1] == 51,
+      "note velocities and channels (E/e events, ch1/ch2)")
+check(abs(notes[0][2] - expected_start) < 0.001 and abs(notes[0][3] - 1.0) < 0.001,
+      "note 0 startBeat %.4f duration 1.0" % notes[0][2])
+check(abs(notes[1][2] - (expected_start + 1.5)) < 0.001 and abs(notes[2][2] - (expected_start + 2.5)) < 0.001
+      and abs(notes[2][3] - 0.5) < 0.001, "delta-tick timing: note 1 at +1.5 beats, note 2 at +2.5 beats dur 0.5")
+res, p1 = tool("get_midi_notes", {"track_index": 2, "limit": 2})
+check(res.get("isError") is False and p1["returned"] == 2 and p1["has_more"] is True and p1["next_offset"] == 2,
+      "get_midi_notes paging limit=2 has_more/next_offset")
+res, p2 = tool("get_midi_notes", {"track_index": 2, "offset": 2, "limit": 2})
+check(res.get("isError") is False and p2["returned"] == 1 and p2["has_more"] is False, "get_midi_notes second page")
+res, filt = tool("get_midi_notes", {"track_index": 2, "start_beat": 5.5})
+check(res.get("isError") is False and filt["matched_notes"] == 2 and [n[0] for n in filt["notes"]] == [64, 67],
+      "get_midi_notes start_beat filter -> notes 64,67")
+res, mn_noid = tool("get_midi_notes", {})
+check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "BAD_REQUEST",
+      "get_midi_notes missing identifier -> BAD_REQUEST")
 
 # measure_range (1000 ms -> 4 windows)
 res, meas = tool("measure_range", {"session_id": sid, "duration_ms": 1000})
