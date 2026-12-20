@@ -73,7 +73,11 @@ final class DAWLogicTests: XCTestCase {
         try? FileManager.default.moveItem(at: bundle, to: moved)
         let session = try LogicProjectParser.parse(bundleURL: folder)
         XCTAssertEqual(session.tempoBpm, 110.0)
-        XCTAssertEqual(session.projectPath, moved.path)
+        // FileManager may return the symlink-resolved /private/var path on macOS.
+        XCTAssertEqual(
+            URL(fileURLWithPath: session.projectPath ?? "").resolvingSymlinksInPath().standardizedFileURL.path,
+            moved.resolvingSymlinksInPath().standardizedFileURL.path
+        )
     }
 
     func testLogicXMissingMetaDataRejected() {

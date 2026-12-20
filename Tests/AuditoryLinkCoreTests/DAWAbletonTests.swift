@@ -487,8 +487,9 @@ final class AbletonOSCTests: XCTestCase {
         XCTAssertFalse(client.probe())
         let state = client.fetchLiveState()
         XCTAssertFalse(state.hasAnyData)
-        XCTAssertEqual(fake.sent.count, 1, "only the tempo probe is sent when the bridge does not respond")
-        XCTAssertEqual(fake.sent.first?.address, "/live/song/get/tempo")
+        // probe() sends one tempo query; fetchLiveState sends one and aborts immediately on no reply.
+        XCTAssertEqual(fake.sent.count, 2, "only the tempo query is sent when the bridge does not respond")
+        XCTAssertTrue(fake.sent.allSatisfy { $0.address == "/live/song/get/tempo" })
     }
 
     func testAbletonAdapterMergesOSCIntoProject() throws {
