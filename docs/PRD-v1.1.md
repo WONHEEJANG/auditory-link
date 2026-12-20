@@ -129,3 +129,21 @@ resolve(ap, allow, now) ─ allow && now ≤ expiry ▶ grant(=같은 만료 시
 | MCP·HTTP | `MCPEngine.swift`, `LocalHTTPServer.swift`, `auditory-link-mcp/main.swift` |
 | WAV·스펙트로그램·감사 | `WAVCodec.swift`, `Spectrogram.swift`, `AuditLog.swift` |
 | 테스트 | `Tests/AuditoryLinkCoreTests/*`, `scripts/ci-selftest.sh`, `scripts/ci_driver.py` |
+
+## 9. v0.2 구현 변경점 (2026-12-21 · 커밋 `7f30799`)
+
+v0.1 최종본(`d931a22`) 이후 2차 사이클. 실기 검증 재시도와 함께 아래 4개를 구현·테스트·배포했다.
+
+| # | 항목 | 내용 | 근거 |
+|---|---|---|---|
+| 1 | 수신처 레지스트리·기본 거부 | `RecipientRegistry`(새 파일): `~/Library/Application Support/AuditoryLink/recipients.json`(`require_registered`, `recipients[]`) 또는 `AUDITORY_LINK_RECIPIENTS`·`AUDITORY_LINK_REQUIRE_REGISTERED`. 켜져 있으면 미등록 별칭(헤더 없음 → `unknown-client` 포함)은 **403 `RECIPIENT_NOT_REGISTERED`**(감사 `reason:"recipient_not_registered"`), 기본은 v0.1과 동일하게 열려 있음. `audit.log`의 `consent` 항목에 수신처 기록. | SEC-01·02·05 |
+| 2 | 상태 반영 메뉴 막대·승인 창 | `AppState.menuBarSymbol`: 승인 대기 `hand.raised.fill` / 재생 중 `waveform` / 신호 없음 `waveform.path` / 권한·오류 `exclamationmark.triangle` / 중지 `waveform.slash` / 준비 `hourglass`. 승인 창 480×288: 수신처 헤더, 남은 시간(≤5초 빨강), `get_audio`·세션·구간·길이(ms) 표기. | FR-06·QA-06 |
+| 3 | QA-07 성능 벤치 | `scripts/bench_measure.py` + `scripts/bench-selftest.sh`: 헤드리스 합성 WAV(16초)에서 `POST /v1/measure {duration_ms:8000}` 100회, p50/p95/p99/max 출력, p95 > 500 ms 또는 오류 시 exit 1. CI 실측 **p50 5.03 · p95 7.91 · p99 12.4 · max 18.3 ms**, 오류 0. | QA-07 |
+| 4 | 버전·CI·문서 | `ALVersion "0.2"`, MCP 0.2.0, 앱 0.2.0, 아티팩트 `AuditoryLink-0.2.0-macOS`. CI에 벤치 스텝 추가. `docs/VERIFICATION.md`(QA-01~07 상태표·실기 기록) 신설, README v0.2 절 갱신. 테스트 61개(수신처 5개 추가). | — |
+
+### 9.1 실기 검증 결과 (2026-12-20, MacBook Air macOS 27.2.1, CRD 원격)
+
+- **확인됨**: 앱 실행 → 시스템 오디오 녹음 권한 허용 → `state:"capturing"`(source `system_output`, 48 kHz, 리샘플 없음) → `afplay` 441 Hz 사인(L 풀/R −6.02 dB) 재생 중 `transport.playing`, pass p1 → `measure_range 1000 ms` 4창 `peak [0.0, -6.02]`, `rms [-3.01, -9.03]` dBFS(이론값 일치) → 반복 재생 시 새 pass(p2 p4) → `POST /v1/audio` 409 `APPROVAL_PENDING`(ap3, TTL 30 s) → 승인 창 표시("unknown-client에 최근 1초…", s1/r3) → 30초 만료 → 감사 로그 `approval_expired`.
+- **미검증**: 승인 창 「한 번 허용」 버튼이 CRD 원격 클릭에 반응하지 않아 승인 후 `get_audio` 200(WAV)과 라이브 `get_spectrogram` 미확인(원인 미확정; 앱 메인 스레드는 정상 idle). 프로세스 지정 탭(개별 앱 격리)과 DAW 실세션도 미실시.
+- **운영 메모**: 동일 요청 반복 폴링 시 30초 만료마다 새 승인 창이 다시 뜸 → 다음 사이클에서 cooldown 검토. 앱 종료는 맥 메뉴 막대에서 직접.
+

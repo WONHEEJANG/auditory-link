@@ -1,0 +1,63 @@
+# Auditory Link — 검증 현황 (QA-01~07)
+
+- 기준일: 2026-12-21 (v0.2 사이클, 커밋 `7f30799`)
+- CI 러너: GitHub Actions **macos-15** (macOS 15.8.3 · Swift 6.1.2 · Xcode 16.4) — [최신 통과 run](https://github.com/WONHEEJANG/auditory-link/actions/runs/50640817487)
+- 실기(라이브) 환경: 원희 님 **MacBook Air (macOS 27.2.1, arm64, Swift 6.4.2, Xcode 26)** — Chrome Remote Desktop으로 2026-12-20 23:39~23:55 KST에 연결해 확인. 앱은 v0.1 빌드(`d931a22`)를 맥에서 `bash scripts/make-app.sh` → `open dist/AuditoryLink.app`로 실행.
+
+## 1. QA 상태표
+
+| QA | 항목 | 합성·헤드리스 (CI) | 실기 (Mac + Core Audio tap) | 종합 |
+|---|---|---|---|---|
+| QA-01 연결(수집) | 시스템 출력 캡처 시작·상태 보고 | ✅ 헤드리스 `AUDITORY_LINK_TEST_WAV` | ✅ 시스템 오디오 녹음 권한 허용 → `state:"capturing"`, `source.kind:"system_output"`, 48 kHz·리샘플 없음 | ✅ |
+| QA-02 격리 | 자기 앱 제외 / 프로세스 탭 | ⚠️ 합성 입력으로 대체(탭 생성 코드는 실기 전용) | △ 전역(시스템 전체 출력, 자기 앱 제외) 탭 실행 확인. **프로세스 지정 탭·다른 앱 소리 분리 수준은 미검증** | △ 부분 |
+| QA-03 측정 | 250 ms 창 피크/RMS dBFS 정확도 | ✅ XCTest + E2E | ✅ 실제 출력 캡처에서 이론값 일치 (아래 2절) | ✅ |
+| QA-04 원음 | 8초 WAV·승인 후 전송 | ✅ XCTest + E2E (`APPROVAL_PENDING`→승인→WAV 192,044 B) | △ `APPROVAL_PENDING`(409, ap3)과 승인 창 표시까지 확인. **승인 버튼 원격 클릭 실패로 승인 후 WAV 반환은 미검증** | △ 부분 |
+| QA-05 수명 | pass 전환·stop_and_clear·60초 폐기 | ✅ XCTest | ✅ `afplay` 재생 3회에 각각 새 pass(p1→p2→p4)·새 range 발급, 정지 후 transport idle 확인 | ✅ |
+| QA-06 권한 | 1회 승인·30초 만료·거절 유지·단일 창 | ✅ XCTest + E2E | ✅ 승인 창 표시·30초 TTL·자동 만료(감사 로그 `approval_expired`), 수신처 별칭 표시 | △ 승인 클릭만 미검증 |
+| QA-07 성능 | 8초 측정 응답 ≤ 500 ms | ✅ **p50 5.03 ms · p95 7.91 ms · p99 12.4 ms · max 18.3 ms** (100회, 8초=32창, 오류 0) | — (실기 하드웨어 벤치 미실시) | ✅ (합성 기준) |
+
+범례: ✅ 확인됨 · △ 부분 확인/일부 미검증 · ⚠️ 대체 검증
+
+## 2. 실기 검증 기록 (2026-12-20, macOS 27.2.1 · MacBook Air)
+
+맥에 `~/Documents/auditory-link`를 클론(`d931a22`)하고 `bash scripts/make-app.sh`(release 0.1.0 번들, ad-hoc 서명) → `open dist/AuditoryLink.app` 실행.
+
+1. **권한**: 첫 실행 때 macOS가 "‘AuditoryLink’이(가) 사용자의 시스템 오디오 녹음을 위해 접근하려고 합니다" 팝업 표시 → 「허용」 클릭 → 앱이 캡처 시작.
+2. **캡처 상태**: `GET /v1/capabilities`
+   - `state: "capturing"`, `capture.active: true`
+   - `capture.source`: `kind "system_output"`, `name "시스템 전체 출력"`, `sample_rate_hz 48000`, `source_sample_rate_hz 48000`, `resampled false`, `channels ["L","R"]`
+3. **재생 감지**: `afplay /tmp/al.wav` — Python으로 만든 441 Hz 사인 8초 WAV(왼쪽 풀스케일 32767, 오른쪽 16384 = −6.02 dB) 재생 중 `GET /v1/session`
+   - `transport: {state:"playing", playing:true, pass_id:"p1"}`, `buffer.available_ms: 3637`, `capture_state: "capturing"`
+4. **측정(QA-03)**: `POST /v1/measure {"session_id":"s1","duration_ms":1000}` → `range_id r1`, `pass_id p1`, 창 4개
+   - 0 ms: `peak_dbfs [0.0, -6.02]`, `rms_dbfs [-3.01, -9.03]`, `silent false`
+   - 250/500 ms: 동일, 750 ms: `rms_dbfs [-3.19, -9.21]`
+   - 풀스케일 사인 이론값(피크 0 dBFS, RMS −3.01 dBFS; −6.02 dB 채널은 −9.03 dBFS)과 일치.
+   - 같은 재생을 두 번 더 반복(r2/p2, r3/p4): 모두 4창 `peak [0.0, -6.02]`, `rms [-3.01, -9.03]`(r3는 첫 창만 기록).
+5. **원음 승인 대기(QA-04·06)**: `POST /v1/audio {"session_id":"s1","range_id":"r3","duration_ms":1000}` →
+   HTTP 409 `APPROVAL_PENDING`, `details: {approval_id:"ap3", expires_at:"2026-12-20T14:54:08.911Z", remaining_seconds:30, reason:"approval_required", retry_after_approval:true}`
+6. **승인 창**: 화면에 "unknown-client에 최근 1초를 한 번 보낼까요? / 메인 믹스 · 스테레오 · 세션 s1 · 구간 r3 / 30초 카운트다운 / [거절] [한 번 허용]" 창이 최상위로 표시되고 30초를 세었다. 30초 경과 시 자동으로 닫히고 감사 로그에 `{"event":"consent","tool":"get_audio","result":"denied","reason":"approval_expired"}` 1건이 기록됨(감사 로그 73줄).
+
+### 실기에서 막힌 지점 (미검증 항목)
+
+- **승인 창 「한 번 허용」 버튼에 Chrome Remote Desktop 원격 클릭이 반응하지 않았음** (4회 시도, 창은 활성 상태로 표시되고 카운트다운도 진행; 같은 세션에서 Terminal 창 제목줄 클릭 등 다른 클릭·시스템 TCC 대화상자 클릭은 정상 동작). 원인 미확정 — CRD가 합성 클릭을 너무 짧게 보내 SwiftUI 버튼이 놓쳤을 가능성, 또는 `NSWindow`(.titled, .floating) + `NSHostingView` 구성에서 원격 입력 처리 문제 가능성. 앱 프로세스의 메인 스레드는 정상(idle)이며 HTTP 서버도 응답했음(`sample` 확인).
+- 이 때문에 **승인 후 `get_audio` 200(WAV base64·sha256) 응답**과 **`get_spectrogram` 실기 PNG** 는 라이브로 확인하지 못했습니다. 둘 다 합성 WAV 헤드리스 E2E(`scripts/ci-selftest.sh` + `ci_driver.py`)에서는 통과합니다.
+- 앱 종료를 CRD 텍스트 전송으로 보내지 못해(Enter 키 전달이 간헐적으로 실패) 앱은 맥 메뉴 막대에 실행 상태로 남아 있었음 → **메뉴 막대 AuditoryLink 아이콘 → 종료**(또는 `pkill -x AuditoryLink`) 필요. Terminal에 연 작업 창(`auditory-link — -zsh`)의 입력 줄은 Ctrl+C로 정리함.
+- 관찰: 같은 요청을 에이전트가 반복 폴링하면 30초 만료 뒤 새 승인 창이 다시 뜬다(설계상 만료 후 pending이 비워지고 다음 요청이 새 pending을 만들기 때문). 반복 재프롬프트 억제(cooldown)는 다음 사이클 후보.
+
+### 다음에 실기를 마무리하는 방법 (5분)
+
+1. 맥에서 AuditoryLink 실행(권한은 이미 허용됨) → DAW 또는 `afplay`로 소리 재생.
+2. 에이전트에서 `measure_range` 후 `get_audio` 호출 → 승인 창이 뜨면 **사람이 직접** 「한 번 허용」 클릭 → 30초 안에 같은 인자 재호출 → WAV 반환 확인. `get_spectrogram`도 같은 `range_id`로 호출.
+3. 결과를 이 문서의 QA-04·QA-06 행에 반영.
+
+## 3. CI 검증 기록 (2026-12-21, run 50640817487 · 커밋 `7f30799`)
+
+| 단계 | 결과 |
+|---|---|
+| `swift build` (debug) | ✅ 22 s |
+| `swift test` (XCTest) | ✅ **61개 0 실패** (27.3 s) — 기존 56 + 수신처 레지스트리 5 |
+| `scripts/make-app.sh` | ✅ release 앱 번들 + `AuditoryLink-0.2.0-macOS.zip` 아티팩트 |
+| `scripts/ci-selftest.sh` + `ci_driver.py` (헤드리스 E2E, 6개 MCP 툴 전체 흐름) | ✅ |
+| `scripts/bench-selftest.sh` (QA-07) | ✅ 100회 × 8,000 ms: p50 **5.03 ms**, p95 **7.91 ms**, p99 **12.4 ms**, max **18.3 ms**, 오류 0, 기준 p95 ≤ 500 ms 통과 |
+
+참고: 같은 커밋 계열의 이전 run(50640639355, `4332301`)은 워크플로 아티팩트 이름이 0.1.0으로 남아 있어 Upload 단계만 실패했고(빌드·테스트·E2E는 통과), 워크플로 수정(`7f30799`) 후 전체 통과했습니다.
