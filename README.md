@@ -1,9 +1,16 @@
-# Auditory Link v0.2
+# Auditory Link v0.3
 
 **한 번 켜면, 기존 AI가 DAW 소리를 받는다.** macOS 메뉴 막대 앱이 DAW(Pro Tools 등)에서 재생 중인 출력 소리를 최근 30초간 메모리에만 보관하고, 측정값·스펙트로그램·(매회 승인된) 원음을 로컬 MCP로 기존 AI 에이전트에 전달합니다.
 
-> 상태: **v0.2** — macOS 14.2+, ad-hoc 서명(공증 없음), DAW 세션 어댑터는 스텁. v0.2 변경점은 아래 [v0.2 변경점](#v02-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §9, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
+> 상태: **v0.3** — macOS 14.2+, ad-hoc 서명(공증 없음), DAW 세션 어댑터는 스텁. v0.3 변경점은 아래 [v0.3 변경점](#v03-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §10, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
 > 원 PRD: `Auditory Link PRD v1.0` → v0.1 구현 검토를 반영한 변경점은 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md).
+
+## v0.3 변경점 (2026-12-21)
+
+- **승인 창 입력 신뢰성**: 실기에서 Chrome Remote Desktop 원격 클릭에 「한 번 허용」이 반응하지 않던 문제 대응 — 호스팅 뷰 `acceptsFirstMouse`, 키 윈도우 보장, 버튼 최소 높이 44pt·전체 폭·사각 히트 영역, 접근성 식별자 `consent-deny`/`consent-allow`. 키보드는 Esc·Return 모두 거절이며 「한 번 허용」은 키로 트리거되지 않습니다. 창 닫기·타임아웃도 거절입니다.
+- **반복 재프롬프트 쿨다운 60초**: 승인 만료(`approval_expired`)·거절(`user_denied`) 후 같은 (수신처, 세션) 조합은 60초간 새 승인 창을 띄우지 않고 HTTP 403 `POLICY_DENIED`(`details.reason="approval_cooldown"`, `retry_after_seconds`, `cooldown_until`, `previous_reason`, `retryable:true`)를 반환합니다. 동일 요청 거절 고정은 유지되고, 다른 수신처·세션은 영향이 없으며, 승인 성공·`stop_and_clear`·세션/pass 변경·정책 변경 시 해제됩니다. `get_capabilities`의 `audio.approval_cooldown_seconds`·`audio.approval_cooldown`으로 확인할 수 있습니다.
+- **SEC 마감**: 수신처 별칭 대소문자 무시 매칭(소문자 정규화), `recipients.json`이 있으나 깨져 있으면 fail-closed(전부 거절) + `client.config_error` 노출(파일 없음은 기존 열린 기본값), 감사 로그 5MB 초과 시 7일 보존 기준 정리·오래된 줄 제거(0600 유지).
+- **프로토콜 버전 `0.3`**, MCP 서버 `0.3.0`, 앱 번들 `0.3.0`, 아티팩트 `AuditoryLink-0.3.0-macOS`. 툴 6개 이름/스키마·오류 코드는 그대로입니다.
 
 ## v0.2 변경점 (2026-12-21)
 
@@ -48,7 +55,7 @@
 ```bash
 swift build                 # 전 타겟 디버그 빌드
 swift test                  # 단위 + HTTP + MCP 통합 테스트 (XCTest)
-bash scripts/make-app.sh    # dist/AuditoryLink.app (+ dist/AuditoryLink-0.2.0-macOS.zip) 생성, ad-hoc 서명
+bash scripts/make-app.sh    # dist/AuditoryLink.app (+ dist/AuditoryLink-0.3.0-macOS.zip) 생성, ad-hoc 서명
 open dist/AuditoryLink.app
 ```
 
@@ -97,7 +104,7 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 
 | 툴 | 입력 | 반환 |
 |---|---|---|
-| `get_capabilities` | — | 상태(`capturing`/`stopped`/`waiting_permission`/`error`), 수집 가능 길이, 48 kHz·2ch, 측정/원음 정책, 스펙트로그램 지원, DAW 세션 어댑터 미지원 표시, 대기 중 승인, `client{recipient, registered, require_registered, registered_aliases}`(v0.2) |
+| `get_capabilities` | — | 상태(`capturing`/`stopped`/`waiting_permission`/`error`), 수집 가능 길이, 48 kHz·2ch, 측정/원음 정책, 스펙트로그램 지원, DAW 세션 어댑터 미지원 표시, 대기 중 승인, `client{recipient, registered, require_registered, registered_aliases, config_error}`(v0.2·v0.3), `audio.approval_cooldown_seconds`·`audio.approval_cooldown`(v0.3) |
 | `get_session` | — | `session_id`, `snapshot_id`, `observed_at`, `transport`(`playing`/`stopped`/`idle`, `pass_id`), `tracks[]`(**별칭만**: `Main Mix`, `signal_available:false`), `source`, `buffer.available_ms` |
 | `measure_range` | `session_id`, `duration_ms`(250~30000, 250 배수, 최대 120창) | `range_id`, `pass_id`, `time_base:"range_start"`, `window_ms:250`, `windows[{start_ms, rms_dbfs[L,R], peak_dbfs[L,R], silent}]` (완전 무음은 `null`) |
 | `get_audio` | `session_id`, `range_id`, `duration_ms?`(≤8000, 기본 `min(4000, 구간)`) | **MCP `audio`**(`audio/wav`, 48 kHz 16-bit PCM 스테레오) + 메타(표본화율·채널 순서·프레임 수·sha256·approval_id). 승인 전에는 `APPROVAL_PENDING` |
@@ -112,7 +119,7 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 
 ```json
 {
-  "version": "0.2", "request_id": "q9", "session_id": "s1", "snapshot_id": "snap-7",
+  "version": "0.3", "request_id": "q9", "session_id": "s1", "snapshot_id": "snap-7",
   "range_id": "r42", "pass_id": "p3", "time_base": "range_start",
   "sample_rate_hz": 48000, "duration_ms": 500, "gap": false,
   "channels": ["L", "R"], "window_ms": 250,
@@ -155,9 +162,9 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 | `POST /v1/stop` | `{}` | 중지 및 지우기 |
 | `POST /v1/consent/respond` | `{approval_id, decision:"allow"\|"deny"}` | **앱 내부 전용**: 헤더 `X-AuditoryLink-Consent-Key`(메모리에만 존재) 필요. 테스트 모드에서만 `endpoint.json`에 키가 노출됨 |
 
-모든 응답에 `version:"0.2"`과 `request_id`(요청 헤더 `X-AuditoryLink-Request-Id`를 그대로 echo, 없으면 생성)가 들어갑니다. 수신처 별칭은 `X-AuditoryLink-Recipient` 헤더로 전달하며, `range_id`는 만든 수신처만 쓸 수 있습니다.
+모든 응답에 `version:"0.3"`과 `request_id`(요청 헤더 `X-AuditoryLink-Request-Id`를 그대로 echo, 없으면 생성)가 들어갑니다. 수신처 별칭은 `X-AuditoryLink-Recipient` 헤더로 전달하며, `range_id`는 만든 수신처만 쓸 수 있습니다.
 
-## 보안 모델 (v0.2에서 지키는 것)
+## 보안 모델 (v0.3에서 지키는 것)
 
 - **로컬 전용**: 서버는 `127.0.0.1` 임의 포트에만 바인딩, Host 헤더 가드(DNS 리바인딩 차단).
 - **per-install 토큰**: 첫 실행 때 32바이트 난수 토큰 생성 → `~/Library/Application Support/AuditoryLink/endpoint.json` **0600**(디렉터리 0700). 토큰이 없거나 틀리면 401이며 세션 존재 여부조차 노출하지 않습니다.
@@ -167,9 +174,10 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 - **감사 로그**(SEC-05): `audit.jsonl`(0600)에 시각·이벤트·수신처 별칭·요청 ID·도구명·길이·결과·사유·오류 코드만 7일 보관. 원음·측정값·메시지·파일명은 기록하지 않음.
 - **세션 무결성**: 재생 회차(pass)가 바뀌거나 정지·권한 변경 시 이전 `range_id`는 모두 `STALE_RANGE`. 30초 버퍼에서 밀려난 구간도 `STALE_RANGE`. 다른 수신처의 `range_id` 재사용 불가.
 - **마이크 대체 금지**: 탭을 만들 수 없으면 마이크로 자동 전환하지 않고 비활성 상태를 표시합니다.
-- **수신처 레지스트리(v0.2)**: `recipients.json`(0600 디렉터리) 또는 `AUDITORY_LINK_RECIPIENTS`로 별칭 목록을 두고 `require_registered: true`면 미등록 별칭을 403 `RECIPIENT_NOT_REGISTERED`로 거절합니다. 토큰은 여전히 설치 단위 1개입니다.
+- **수신처 레지스트리(v0.2·v0.3)**: `recipients.json`(0600 디렉터리) 또는 `AUDITORY_LINK_RECIPIENTS`로 별칭 목록을 두고 `require_registered: true`면 미등록 별칭을 403 `RECIPIENT_NOT_REGISTERED`로 거절합니다. 별칭은 대소문자를 무시하고, 설정 파일이 깨져 있으면 fail-closed로 전부 거절하며 `client.config_error`를 노출합니다. 토큰은 여전히 설치 단위 1개입니다.
+- **재프롬프트 쿨다운(v0.3)**: 승인 만료·거절 후 60초간 같은 수신처·세션의 원음 재요청은 승인 창 없이 `POLICY_DENIED(approval_cooldown)`로 거절합니다.
 
-## 알려진 한계 (v0.2)
+## 알려진 한계 (v0.3)
 
 - **DAW 세션 어댑터 없음(스텁)**: Pro Tools PTSL(2022.12+)·Logic 어댑터는 인터페이스만 존재. 그래서 `get_session`의 트랙 목록은 `Main Mix` 1개이며, 재생 상태는 오디오 신호 기반 추정(무음 1초↑ = 정지)입니다. DAW에서의 무간격 탐색·루프 점프는 새 pass로 잡지 못합니다(정지→재생, 정지 1초↑ 후 재생, 소스/세션 변경 시에만 새 pass).
 - **서명/공증 없음**: ad-hoc 서명만 되어 있어 Developer ID·notarization·DMG 설치 프로그램이 없습니다.

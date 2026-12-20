@@ -2,7 +2,7 @@ import Foundation
 import AuditoryLinkCore
 
 let usage = """
-auditory-link-mcp 0.2.0 — Auditory Link MCP server (stdio JSON-RPC)
+auditory-link-mcp 0.3.0 — Auditory Link MCP server (stdio JSON-RPC)
 
 Auditory Link 맥 메뉴 막대 앱의 로컬 HTTP API에 프록시하는 stdio MCP 서버입니다.
 MCP 클라이언트(Claude Desktop, Codex, ChatGPT 데스크탑 등)의 설정에 이 실행 파일을 등록하세요.

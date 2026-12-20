@@ -22,7 +22,7 @@
 
 ## 2. MCP 계약 v0.1 (확정)
 
-모든 응답: `version:"0.1"`, `request_id`(요청 헤더 `X-AuditoryLink-Request-Id` echo, 없으면 생성).
+모든 응답: `version:"0.3"`(v0.3 기준; 최초 확정 시 `"0.1"`), `request_id`(요청 헤더 `X-AuditoryLink-Request-Id` echo, 없으면 생성).
 
 ### 2.1 툴
 
@@ -42,7 +42,7 @@
 | `NO_SIGNAL` | 409 | 수집 중지/권한 없음/탭 없음 | 앱 상태 확인, 수집 재개 |
 | `NOT_ENOUGH_AUDIO` | 409 | 재생량 부족(`details.available_ms`, `available_windows`)·정지 60초 후 폐기 | 가능 길이 안내 후 다시 재생 |
 | `STALE_RANGE` | 410 | 존재하지 않는 구간, pass/세션 변경, 버퍼 밀려남(`reason`), 다른 수신처 재사용(`recipient_mismatch`) | get_session → measure_range |
-| `POLICY_DENIED` | 403 | '측정만' 정책(`measure_only_policy`), 거절(`user_denied`), 만료(`approval_expired`) | 측정값만 사용 |
+| `POLICY_DENIED` | 403 | '측정만' 정책(`measure_only_policy`), 거절(`user_denied`), 만료(`approval_expired`), 재프롬프트 쿨다운(`approval_cooldown`, v0.3: `retry_after_seconds`·`cooldown_until`·`previous_reason`·`retryable:true`) | 측정값만 사용 / 쿨다운은 `retry_after_seconds` 뒤 재시도 |
 | `APPROVAL_PENDING` | 409 | 승인 창 대기 중(`details.approval_id`, `expires_at`, `remaining_seconds`, `retry_after_approval`) 또는 다른 요청 대기(`another_request_pending`) | 사용자 안내 후 같은 인자 재호출(30초 내) |
 | `UNSUPPORTED` | 422 | 지원하지 않는 형식·기능 | 가능한 형식 조회 |
 | `TOO_LARGE` | 413 | measure > 30 s 또는 get_audio > 8 s | 더 짧게 요청 |
@@ -60,12 +60,14 @@ requestAccess(req) ─┬─ measureOnly ─────────────
                     ├─ grant == req && 유효 ───────────────▶ GRANTED (1회 소비)
                     ├─ pending == req && 유효 ─────────────▶ APPROVAL_PENDING(같은 approval_id)
                     ├─ pending != req && 유효 ─────────────▶ APPROVAL_PENDING(another_request_pending, 기존 id)
-                    ├─ pending 만료 && 같은 req ───────────▶ POLICY_DENIED(approval_expired)
+                    ├─ pending 만료 && 같은 req ───────────▶ POLICY_DENIED(approval_expired) + 쿨다운 시작
+                    ├─ (recipient,session) 쿨다운 중 ──────▶ POLICY_DENIED(approval_cooldown)  # 새 창 없음 (v0.3)
                     └─ 그 외 ─────────────────────────────▶ 새 승인 창 1개(apN, TTL 30초)
-resolve(ap, allow, now) ─ allow && now ≤ expiry ▶ grant(=같은 만료 시각) / deny ▶ deniedRequest=req / now > expiry ▶ expired
+resolve(ap, allow, now) ─ allow && now ≤ expiry ▶ grant(=같은 만료 시각) / deny ▶ deniedRequest=req + 쿨다운 / now > expiry ▶ expired + 쿨다운
 ```
 - 승인 창은 앱 UI(NSWindow, `거절` 기본 · `한 번 허용`)에서만 조작. HTTP `/v1/consent/respond`는 메모리 전용 `consent key`가 있어야 하며, 테스트 모드(`AUDITORY_LINK_TEST_MODE=1`)에서만 `endpoint.json`에 키가 노출됩니다.
 - 승인 **직전**(구간 검증)과 **전송 직전**(구간·정책 재검증) 확인. 승인 후 구간이 stale이면 `STALE_RANGE`, 전송 0건.
+- **재프롬프트 쿨다운(v0.3)**: 만료·거절 시 같은 (recipient, sessionId)에 60초 쿨다운. 동일 요청 거절 고정(`user_denied`)이 우선하고, 다른 수신처·세션은 무영향, 종료 후 새 창(새 `approval_id`). 승인 성공·`stop_and_clear`·세션/pass 변경(epoch)·정책 모드 변경 시 해제. `get_capabilities.audio.approval_cooldown_seconds=60`, `audio.approval_cooldown`은 `null` 또는 `{until, remaining_seconds, reason}`.
 
 ## 3. 수집·동기화 규칙 보강
 
@@ -147,3 +149,13 @@ v0.1 최종본(`d931a22`) 이후 2차 사이클. 실기 검증 재시도와 함�
 - **미검증**: 승인 창 「한 번 허용」 버튼이 CRD 원격 클릭에 반응하지 않아 승인 후 `get_audio` 200(WAV)과 라이브 `get_spectrogram` 미확인(원인 미확정; 앱 메인 스레드는 정상 idle). 프로세스 지정 탭(개별 앱 격리)과 DAW 실세션도 미실시.
 - **운영 메모**: 동일 요청 반복 폴링 시 30초 만료마다 새 승인 창이 다시 뜸 → 다음 사이클에서 cooldown 검토. 앱 종료는 맥 메뉴 막대에서 직접.
 
+## 10. v0.3 구현 변경점 (2026-12-21 · 3차 사이클)
+
+v0.2 이후, 실기에서 확인된 승인 창 원격 클릭 무반응과 반복 재프롬프트를 중심으로 4개를 구현했다. 툴 6개 이름/스키마·오류 코드·version 규칙은 유지하고 버전만 `0.3`/`0.3.0`으로 올렸다.
+
+| # | 항목 | 내용 | 근거 |
+|---|---|---|---|
+| 1 | 승인 창 입력 신뢰성 | `FirstMouseHostingView.acceptsFirstMouse`, `ConsentNSWindow`(canBecomeKey/Main), `makeKeyAndOrderFront`+`NSApp.activate` 유지, 버튼 최소 44pt·전체 폭·`contentShape(Rectangle())`, Esc(`.cancelAction`)·Return(`.defaultAction`) 모두 거절, 「한 번 허용」 키보드 단축키 없음, 식별자 `consent-deny`/`consent-allow`, 창 닫기·타임아웃 거절 | 실기 CRD 클릭 4회 무반응 |
+| 2 | 재프롬프트 쿨다운 60초 | `ALApprovalCooldownSeconds=60`, `PolicyManager(cooldown:)` 주입, 만료(requestAccess·resolve 양 경로)·거절 시 (recipient, sessionId) 쿨다운, 중에는 403 `POLICY_DENIED` + `approval_cooldown` details + 감사 로그, 동일 요청 `user_denied` 고정 우선, 해제 조건(승인·stop/epoch·정책 변경), capabilities·MCP 안내, 서버 `policyNow` 시계 주입 | §2.2·§2.3 |
+| 3 | SEC 마감 | 별칭 소문자 정규화·대소문자 무시 매칭, `recipients.json` 파싱 실패/객체 아님/타입 오류 시 fail-closed + `client.config_error`(파일 없음은 열린 기본값), 감사 로그 5MB 초과 시 7일 기준 정리·오래된 줄 제거·손상 줄 제거·0600 | SEC-01·02·05 |
+| 4 | 버전·문서 | `ALVersion "0.3"`, MCP 0.3.0, 앱 0.3.0, 아티팩트 `AuditoryLink-0.3.0-macOS`, PRD §2.2·§2.3·§10, VERIFICATION, README, `docs/agent/DONE.md`·`PROGRESS.md`. 태그는 피클 검수 후 | — |
