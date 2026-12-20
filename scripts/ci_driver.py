@@ -137,8 +137,8 @@ ping = rpc("ping")
 check("result" in ping, "MCP ping answered after notification")
 tools_list = rpc("tools/list")
 tool_names = sorted(t["name"] for t in tools_list["result"]["tools"])
-check(tool_names == ["get_audio", "get_capabilities", "get_spectrogram", "get_session", "measure_range", "stop_and_clear"],
-      "tools/list has 6 tools: %s" % tool_names)
+expected_tools = sorted(["get_capabilities", "get_session", "measure_range", "get_audio", "get_spectrogram", "stop_and_clear"])
+check(tool_names == expected_tools, "tools/list has 6 tools: %s" % tool_names)
 
 # get_capabilities
 res, capm = tool("get_capabilities")
