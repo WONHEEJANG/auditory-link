@@ -78,6 +78,7 @@ public final class AuditoryLinkServer {
                 dawManager: DAWManager? = nil) throws {
         self.homeDirectory = homeDirectory
         try EndpointStore.ensureDirectory(homeDirectory)
+        self.history = MixHistoryStore(home: homeDirectory)
         self._recipients = recipientRegistry ?? RecipientRegistry.load(home: homeDirectory)
         self.dawManager = dawManager ?? DAWManager.fromEnvironment(homeDirectory: homeDirectory)
         self.engine = SessionEngine(clock: clock)
@@ -91,7 +92,6 @@ public final class AuditoryLinkServer {
             self?.policy.cancelAll()
         }
         self._defaultReference = AuditoryLinkServer.loadStoredReference(home: homeDirectory)
-        self.history = MixHistoryStore(home: homeDirectory)
     }
 
     // MARK: - Default reference (v0.12)
