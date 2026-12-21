@@ -71,6 +71,7 @@ final class AppState: ObservableObject {
     private let tapEngine = CoreAudioTapEngine()
     private var feeder: SyntheticFeeder?
     private var meterTimer: Timer?
+    private var captureRetryTimer: Timer?
     private var consentWindow: ConsentWindowController?
     private var syntheticWAVURL: URL?
     private let meterQueue = DispatchQueue(label: "com.wonheejang.auditorylink.meter")
@@ -185,6 +186,7 @@ final class AppState: ObservableObject {
             displayState = .starting
             stateDetail = "오디오 캡처를 준비하는 중… (권한 창이 뜨면 허용해 주세요)"
         case .running(let info):
+            cancelCaptureRetry()
             let kind = selectedProcessPID == nil ? "system_output" : "process"
             let name: String
             if let pid = selectedProcessPID, let choice = processChoices.first(where: { $0.pid == pid }) {
@@ -208,11 +210,13 @@ final class AppState: ObservableObject {
             displayState = .waitingPermission
             stateDetail = message
             server.setCaptureState(.waitingPermission)
+            scheduleCaptureRetry()
         case .failed(let message):
             displayState = .error
             stateDetail = message
             lastError = message
             server.setCaptureState(.error)
+            scheduleCaptureRetry()
         case .stopped:
             if displayState != .error {
                 displayState = .stopped
@@ -226,6 +230,7 @@ final class AppState: ObservableObject {
     }
 
     private func handleStopRequestedFromServer() {
+        cancelCaptureRetry()
         tapEngine.stop()
         feeder?.stop()
         approval = nil
@@ -265,17 +270,38 @@ final class AppState: ObservableObject {
 
     func checkPermission() {
         openPrivacySettings()
-        let currentlyActive = displayState == .capturing || displayState == .waitingPermission
+        cancelCaptureRetry()
         stateDetail = "시스템 설정에서 '화면 및 시스템 오디오 녹음'에 Auditory Link를 허용한 뒤 자동으로 다시 시도합니다…"
+        // Always restart capture, including from .error/.stopped: the previous gate
+        // (capturing/waitingPermission only) left an errored app stuck forever after
+        // the user granted permission (2026-12-21 live repro).
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
             guard let self = self else { return }
-            if currentlyActive {
-                self.tapEngine.stop()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                    self?.startCapture()
-                }
+            self.tapEngine.stop()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                self?.startCapture()
             }
         }
+    }
+
+    /// Permission grants take effect without an app restart, so keep retrying capture
+    /// every few seconds while waiting/errored instead of requiring a manual restart.
+    private func scheduleCaptureRetry() {
+        guard captureRetryTimer == nil else { return }
+        captureRetryTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            self.captureRetryTimer = nil
+            guard self.displayState == .waitingPermission || self.displayState == .error else { return }
+            self.tapEngine.stop()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                self?.startCapture()
+            }
+        }
+    }
+
+    private func cancelCaptureRetry() {
+        captureRetryTimer?.invalidate()
+        captureRetryTimer = nil
     }
 
     private func openPrivacySettings() {
@@ -555,6 +581,7 @@ final class AppState: ObservableObject {
     }
 
     private func shutdown() {
+        cancelCaptureRetry()
         meterTimer?.invalidate()
         meterTimer = nil
         tapEngine.stop()
