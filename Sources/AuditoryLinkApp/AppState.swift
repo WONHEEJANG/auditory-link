@@ -5,6 +5,24 @@ import AuditoryLinkCore
 
 /// UI-facing state: owns the local server, the capture engine (Core Audio tap or synthetic WAV feeder),
 /// the level meter timer, and the one-time approval window.
+struct DAWContext: Equatable {
+    var connected: Bool
+    var adapterName: String?
+    var adapterId: String?
+    var projectName: String?
+    var tempoBpm: Double?
+    var timeSignature: String?
+    var keySignature: String?
+    var markerCount: Int
+    var trackCount: Int
+    var tempoChangeCount: Int
+    var timeSignatureChangeCount: Int
+    var noteTrackCount: Int
+    var summaryLine: String
+    var markers: [DAWMarker]
+    var copyText: String
+}
+
 final class AppState: ObservableObject {
     enum DisplayState: String {
         case starting
@@ -37,6 +55,10 @@ final class AppState: ObservableObject {
     // v0.7: menu bar diagnostics section (also copied to clipboard for support/doctor).
     @Published var diagnosticsLines: [String] = []
     @Published var diagnosticsCopied: Bool = false
+    // v0.9: compact DAW context in the menu bar (project · BPM · time signature · key · markers).
+    @Published var dawContext: DAWContext? = nil
+    @Published var dawContextCopied: Bool = false
+    @Published var showDawMarkers: Bool = false
 
     let homeDirectory: URL
     var server: AuditoryLinkServer?
@@ -354,10 +376,85 @@ final class AppState: ObservableObject {
             let names = session.tracks.prefix(4).map { $0.name }.joined(separator: ", ")
             if !names.isEmpty { daw += " · \(names)\(session.tracks.count > 4 ? " …" : "")" }
             lines.append("DAW: \(daw)")
+            var parts: [String] = []
+            if let bpm = session.tempoBpm { parts.append(formatBpm(bpm)) }
+            if let ts = session.timeSignature {
+                var t = "\(ts.numerator)/\(ts.denominator)"
+                if !session.timeSignatureChanges.isEmpty { t += " (+변화 \(session.timeSignatureChanges.count))" }
+                parts.append(t)
+            }
+            if let key = session.keySignature { parts.append("key \(key)") }
+            parts.append("마커 \(session.markers.count)")
+            parts.append("트랙 \(session.tracks.count)")
+            if let activity = session.trackActivity {
+                let active = activity.filter { $0.noteCount > 0 }.count
+                parts.append("노트 트랙 \(active)/\(activity.count)")
+            }
+            if session.tempoMap.count > 1 { parts.append("템포 변화 \(session.tempoMap.count)") }
+            let summaryLine = parts.joined(separator: " · ")
+            var copyLines: [String] = []
+            copyLines.append("DAW: \(probe.name) (\(probe.id)) · \(session.projectName ?? "?")")
+            copyLines.append("세션: \(summaryLine)")
+            if !session.timeSignatureChanges.isEmpty {
+                let items = session.timeSignatureChanges.map { c -> String in
+                    var s = "\(c.numerator)/\(c.denominator) @ \(String(format: "%.4g", c.beat))박"
+                    if let sec = c.timeSeconds { s += " (\(String(format: "%.2f", sec))s)" }
+                    return s
+                }
+                copyLines.append("박자표 변화: " + items.joined(separator: ", "))
+            }
+            if !session.markers.isEmpty {
+                copyLines.append("마커 \(session.markers.count)개:")
+                for m in session.markers {
+                    var t = "- \(m.name)"
+                    if let b = m.positionBeats { t += " · \(String(format: "%.4g", b))박" }
+                    if let s = m.positionSeconds { t += " · \(String(format: "%.2f", s))s" }
+                    copyLines.append(t)
+                }
+            }
+            if let activity = session.trackActivity, !activity.isEmpty {
+                copyLines.append("트랙 노트 활동:")
+                for a in activity where a.noteCount > 0 {
+                    var t = "- \(a.trackName): 노트 \(a.noteCount)개"
+                    if let f = a.firstNoteBeat, let l = a.lastNoteBeat { t += " · \(String(format: "%.2f", f))–\(String(format: "%.2f", l))박" }
+                    copyLines.append(t)
+                }
+            }
+            if let sections = session.markerSectionActivity, !sections.isEmpty {
+                copyLines.append("마커 구간별 활성 트랙:")
+                for s in sections {
+                    let act = s.activeTracks.map { "\($0.trackName)(\($0.noteCount))" }.joined(separator: ", ")
+                    copyLines.append("- \(s.markerName): \(act.isEmpty ? "없음" : act)")
+                }
+            }
+            dawContext = DAWContext(
+                connected: true,
+                adapterName: probe.name,
+                adapterId: probe.id,
+                projectName: session.projectName,
+                tempoBpm: session.tempoBpm,
+                timeSignature: session.timeSignature.map { "\($0.numerator)/\($0.denominator)" },
+                keySignature: session.keySignature,
+                markerCount: session.markers.count,
+                trackCount: session.tracks.count,
+                tempoChangeCount: session.tempoMap.count,
+                timeSignatureChangeCount: session.timeSignatureChanges.count,
+                noteTrackCount: session.trackActivity?.filter { $0.noteCount > 0 }.count ?? 0,
+                summaryLine: summaryLine,
+                markers: session.markers,
+                copyText: copyLines.joined(separator: "\n")
+            )
         } else {
             let activeStates = eval.probes.map { "\($0.id)=\($0.state)" }.joined(separator: ", ")
             lines.append("DAW: 미연결 — 별칭(Main Mix)만 제공 · \(activeStates)")
+            dawContext = DAWContext(
+                connected: false, adapterName: nil, adapterId: nil, projectName: nil,
+                tempoBpm: nil, timeSignature: nil, keySignature: nil, markerCount: 0, trackCount: 0,
+                tempoChangeCount: 0, timeSignatureChangeCount: 0, noteTrackCount: 0,
+                summaryLine: "DAW 미연결 · 오디오 출력 별칭(Main Mix)만 제공", markers: [], copyText: ""
+            )
         }
+        dawContextCopied = false
         lines.append("수신처: 등록 \(recipientRegistry.registered.count)개 · \(recipientRegistry.requireRegistered ? "등록만 허용" : "모든 별칭 허용")")
         if let pending = approval {
             lines.append("원음 승인 대기: \(pending.request.recipient) · \(pending.remainingSeconds())초 남음")
@@ -373,6 +470,20 @@ final class AppState: ObservableObject {
         pb.clearContents()
         pb.setString(report, forType: .string)
         diagnosticsCopied = true
+    }
+
+    /// v0.9: copies a compact DAW context (project, tempo, key, markers, track activity) for chat/AI handoff.
+    func copyDawContext() {
+        guard let ctx = dawContext, ctx.connected, !ctx.copyText.isEmpty else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(ctx.copyText, forType: .string)
+        dawContextCopied = true
+    }
+
+    private func formatBpm(_ bpm: Double) -> String {
+        if bpm == bpm.rounded() { return String(format: "%.0f BPM", bpm) }
+        return String(format: "%.2f BPM", bpm)
     }
 
     // MARK: - Meter timer

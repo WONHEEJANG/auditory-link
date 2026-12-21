@@ -1,9 +1,22 @@
-# Auditory Link v0.8
+# Auditory Link v0.9
 
 **한 번 켜면, 기존 AI가 DAW 소리와 세션 데이터를 받는다.** macOS 메뉴 막대 앱이 DAW에서 재생 중인 출력 소리를 최근 30초간 메모리에만 보관해 측정값·**믹스 진단**·스펙트로그램·(매회 승인된) 원음을 로컬 MCP로 전달하고, v0.4부터는 **REAPER·Ableton Live·Logic Pro·Pro Tools(PTSL) 프로젝트의 세션 전체 데이터**(템포·박자표·플레이헤드·선택·루프·마커/로케이터·마스터 버스·전체 트랙·라우팅·플러그인 체인/파라미터·센드·클립·MIDI 노트·오토메이션)를 에이전트에게 읽기 전용으로 제공합니다.
 
-> 상태: **v0.8** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.8 변경점은 아래 [v0.8 변경점](#v08-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §15, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md). 최신 릴리스: [v0.8.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.8.0) · [v0.7.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.7.0) · [v0.6.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.6.0) · [v0.5.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.5.0).
+> 상태: **v0.9** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.9 변경점은 아래 [v0.9 변경점](#v09-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §16, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md). 최신 릴리스: [v0.9.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.9.0) · [v0.8.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.8.0) · [v0.7.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.7.0) · [v0.6.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.6.0) · [v0.5.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.5.0).
 > 원 PRD: `Auditory Link PRD v1.0` → 변경점은 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md).
+
+## v0.9 변경점 (2026-12-21)
+
+- **레퍼런스 없는 장르별 톤 밸런스 가이드 — `analyze_range` 선택 인자 `target_genre`** (`MixAnalyzer.swift`):
+  - `MixAnalyzer.targetProfiles`: **pop · rock · hip_hop · rnb · lofi · jazz · edm** 7개 장르의 참고 목표 범위(`GenreTargetProfile` — LUFS, crest factor, 5매크로 share low/low_mid/mid/high/air, 파생 `tilt_db` 범위). 별칭 `R&B`·`lo-fi`·`hip-hop`·`hip hop`·`electronic`·`재즈` 등 허용. 목표 범위는 장르별 믹싱 관행을 참고한 **휴리스틱 참고 범위**이며 특정 곡 실측 통계가 아니다(`basis`·`definitions`에 명시).
+  - `analyze_range`(MCP)·`POST /v1/analyze`에 `target_genre`를 주면 `target_comparison{genre, display_name, matched, measured_metric_count, deviation_count, metrics{low_share_pct·low_mid_share_pct·mid_share_pct·high_share_pct·air_share_pct·tilt_db·integrated_lufs·crest_factor_db: measured·target_min·target_max·target_center·delta·status}, deviations[{metric, label, direction, delta, delta_unit, measured, target_min, target_max, text}], flags, summary, basis, definitions}`를 추가 반환한다. 예: `text: "bass +7.2 pp above rnb target (target 30.0–38.0 pp, measured 41.2 pp)"`, `flags: ["low_share_pct_above_target", …]`. `summary` 끝에 `· target(rnb): …`가 붙는다.
+  - 알 수 없는 장르·비문자열은 `BAD_REQUEST`(`details.supported_genres`). `get_capabilities.analysis`에 `target_genre_arg`·`target_genres`·`target_profiles`(7개 범위)·`target_profile_basis` 추가, `metrics`에 `target_comparison` 추가.
+- **Logic 곡 구조 심화 — 박자표 변화 · 트랙별 노트 활동 · 마커 구간 활성 트랙** (`DAWLogic.swift`, `DAWModels.swift`):
+  - `qSvE` classId `1` 박자표 시퀀스(80 B 헤더: +0x0B 분모 지수, +0x0C 분자, +0x1C 위치; 이후 48 B 변경 레코드, 16 B 꼬리)를 읽어 초기 시그니처 이후의 실제 변경만 `daw.time_signature_changes[{beat, time_seconds, numerator, denominator}]`로 노출. 형식이 어긋나면 `timeSignatureFormatUnexpected` warning(graceful). 실사용 `Nacre.logicx`는 4/4 헤더 1개·변경 0개.
+  - `qSvE` role `0x17` 노트 이벤트(32 B, position@+4 − 38,400, velocity@+0x0B, pitch@+0x0C)를 같은 record `idx`의 `qeSM` role `0x17` 트랙 시퀀스와 연결 → `daw.track_activity.tracks[{track_id, track_name, note_count, first_note_beat, last_note_beat, first_note_seconds, last_note_seconds, truncated}]`, `daw.track_activity.marker_sections[{marker_id, marker_name, start_beat, end_beat, start_seconds, end_seconds, active_track_count, active_tracks[{track_id, track_name, note_count}]}]`. 노트 세부(음고·벨로시티·길이)·리전 배치 오프셋은 노출하지 않는다(`basis`에 명시). 노트가 아닌 0x17 페이로드(자동화류)는 조용히 무시. `gRuA` 오디오 리전은 맥북의 Logic 프로젝트 8개 모두 0건이라 파싱 대상에서 제외하고 `not_extracted`에 명시.
+  - `DAWDataCapabilities.logic`에 `time_signature_changes`·`track_activity` 추가, 어댑터 진단 `extracted`/카운트(`time_signature_change_count`·`track_activity_count`·`marker_section_count`) 보강.
+- **메뉴바 DAW 맥락 섹션** (`MenuBarView.swift`, `AppState.swift`): 어댑터·프로젝트명과 `BPM · 박자표 · key · 마커 N · 트랙 N · 노트 트랙 N/M` 한 줄 요약, **"세션 복사"**(DAW·세션·박자표 변화·마커 목록·트랙 노트 활동·마커 구간별 활성 트랙을 클립보드로), **"마커 보기"** 토글(마커 이름·박·초 목록). DAW 미연결이면 "DAW 미연결 · 오디오 출력 별칭(Main Mix)만 제공".
+- 프로토콜 `0.9`, MCP 서버 `0.9.0`, 앱 번들 `0.9.0`. 기존 안전 계약(원음 승인·60초 쿨다운·수신처 fail-closed·0600 토큰)과 오류 코드, MCP 툴 10개 이름은 그대로.
 
 ## v0.8 변경점 (2026-12-21)
 
@@ -262,7 +275,7 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 ## 알려진 한계 (v0.4)
 
 - **DAW 라이브 검증 범위**: v0.4 어댑터는 실제 포맷 픽스처(`.rpp`/`.als` gzip/`.logicx` plist)와 가짜 전송 계층으로 검증했습니다. 실제 REAPER·Ableton Live·Logic Pro·Pro Tools 세션에 붙여 실기 검증은 하지 않았습니다. 설정이 없으면 여전히 `Main Mix` 별칭 1개이며 재생 상태는 오디오 신호 기반 추정입니다.
-- **Logic Pro**: `.logicx` 바이너리 `ProjectData`는 Apple 비공개 포맷이라 일부만 읽습니다(v0.7 트랙 이름·믹서 스트립·키, v0.8 타임라인 마커·템포 이벤트). 플러그인·클립·MIDI 노트·오토메이션·플레이헤드·박자표 변화는 아직 파싱하지 않습니다. plist 메타데이터(템포·박자표·샘플레이트·트랙 수·Logic 버전)와 `DisplayState.plist`의 트랙
+- **Logic Pro**: `.logicx` 바이너리 `ProjectData`는 Apple 비공개 포맷이라 일부만 읽습니다(v0.7 트랙 이름·믹서 스트립·키, v0.8 타임라인 마커·템포 이벤트, v0.9 박자표 변화·트랙별 노트 활동·마커 구간 활성 트랙). 플러그인·클립·오디오 리전(gRuA)·노트 상세(음고·길이·벨로시티)·오토메이션·플레이헤드는 아직 파싱하지 않습니다. plist 메타데이터(템포·박자표·샘플레이트·트랙 수·Logic 버전)와 `DisplayState.plist`의 트랙
 - **Pro Tools PTSL**: PTSL은 gRPC/protobuf이며 Swift gRPC 런타임을 번들하지 않습니다. 사용자가 로컬 JSON 브리지(`POST {command, request}` → `{response}`)를 띄워 `AUDITORY_LINK_PTSL_BRIDGE`로 지정해야 하며, 브리지가 없으면 진단 정보만 반환합니다. 템포·박자표·플러그인·클립·MIDI는 매핑 범위 밖입니다.
 - **REAPER**: MIDI 노트 박 환산은 프로젝트 단일 템포 기준(템포 맵·`IGNTEMPO` 무시)입니다. VST/AU 바이너리 상태의 내부 파라미터는 해석하지 않고 `PARMENV`·JS 슬라이더만 파라미터 목록에 넣습니다. Web Remote만 연결하면 플러그인·클립·MIDI 없이 라이브 트랜스포트·트랙 상태만 제공합니다. `MARKER` 리전은 시작·끝 두 줄을 짝지어 하나로 합칩니다.
 - **Ableton**: `.als`에는 프로젝트 샘플레이트가 없어 `sample_rate_hz`가 null입니다. AbletonOSC는 별도 Remote Script 설치와 `AUDITORY_LINK_ABLETON_OSC=1` 설정이 필요하며, 라이브만 연결하면 플러그인·클립·MIDI·오토메이션·로케이터가 없습니다. 세션 클립 노트는 클립 내 상대 박입니다.

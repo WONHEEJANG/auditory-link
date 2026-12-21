@@ -96,7 +96,7 @@ final class MCPEngineUnitTests: XCTestCase {
         XCTAssertEqual(result["isError"] as? Bool, true)
         let sc = result["structuredContent"] as? [String: Any] ?? [:]
         XCTAssertEqual(sc["error_code"] as? String, "APP_NOT_RUNNING")
-        XCTAssertEqual(sc["version"] as? String, "0.8")
+        XCTAssertEqual(sc["version"] as? String, "0.9")
     }
 
     func testUnknownMethodAndNotificationHandling() {
@@ -125,6 +125,9 @@ final class MCPEngineUnitTests: XCTestCase {
         }
         let names = Set(tools.compactMap { $0["name"] as? String })
         XCTAssertEqual(names, ["get_capabilities", "get_session", "get_track_detail", "get_midi_notes", "measure_range", "analyze_range", "compare_ranges", "get_audio", "get_spectrogram", "stop_and_clear"])
+        let analyzeTool = tools.first { ($0["name"] as? String) == "analyze_range" }
+        let analyzeProps = (analyzeTool?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any] ?? [:]
+        XCTAssertNotNil(analyzeProps["target_genre"], "v0.9 analyze_range exposes target_genre")
     }
 }
 
@@ -202,7 +205,7 @@ final class MCPIntegrationTests: XCTestCase {
         // get_capabilities
         let cap = callTool("get_capabilities")
         XCTAssertEqual(cap.result["isError"] as? Bool, false)
-        XCTAssertEqual(cap.payload["version"] as? String, "0.8")
+        XCTAssertEqual(cap.payload["version"] as? String, "0.9")
         XCTAssertEqual(cap.payload["state"] as? String, "capturing")
         let audioCap = cap.payload["audio"] as? [String: Any] ?? [:]
         XCTAssertEqual(audioCap["policy"] as? String, "approval_required")
@@ -275,7 +278,7 @@ final class MCPIntegrationTests: XCTestCase {
         // v0.6 analyze_range → derived mix diagnostics, no approval needed
         let analysis = callTool("analyze_range", ["session_id": sid, "range_id": rangeId])
         XCTAssertEqual(analysis.result["isError"] as? Bool, false, "\(analysis.payload)")
-        XCTAssertEqual(analysis.payload["version"] as? String, "0.8")
+        XCTAssertEqual(analysis.payload["version"] as? String, "0.9")
         XCTAssertEqual(analysis.payload["range_id"] as? String, rangeId)
         XCTAssertEqual(analysis.payload["requires_approval"] as? Bool, false)
         let aLevels = analysis.payload["levels"] as? [String: Any] ?? [:]
@@ -296,10 +299,23 @@ final class MCPIntegrationTests: XCTestCase {
         XCTAssertEqual(analyzeBad.result["isError"] as? Bool, true)
         XCTAssertEqual((analyzeBad.result["structuredContent"] as? [String: Any])?["error_code"] as? String, "BAD_REQUEST")
 
+        // v0.9: target_genre returns deterministic target_comparison; unknown genre -> BAD_REQUEST.
+        let targeted = callTool("analyze_range", ["session_id": sid, "range_id": rangeId, "target_genre": "pop"])
+        XCTAssertEqual(targeted.result["isError"] as? Bool, false, "\(targeted.payload)")
+        let tc = targeted.payload["target_comparison"] as? [String: Any] ?? [:]
+        XCTAssertEqual(tc["genre"] as? String, "pop")
+        XCTAssertEqual(tc["matched"] as? Bool, false)
+        let tcMetrics = tc["metrics"] as? [String: Any] ?? [:]
+        XCTAssertEqual((tcMetrics["mid_share_pct"] as? [String: Any])?["status"] as? String, "above")
+        XCTAssertTrue((targeted.payload["summary"] as? String ?? "").contains("target(pop):"))
+        let badGenre = callTool("analyze_range", ["session_id": sid, "range_id": rangeId, "target_genre": "polka"])
+        XCTAssertEqual(badGenre.result["isError"] as? Bool, true)
+        XCTAssertEqual((badGenre.result["structuredContent"] as? [String: Any])?["error_code"] as? String, "BAD_REQUEST")
+
         // v0.7 compare_ranges (same range as A and B → zero delta, no approval)
         let compare = callTool("compare_ranges", ["session_id": sid, "range_id_a": rangeId, "range_id_b": rangeId])
         XCTAssertEqual(compare.result["isError"] as? Bool, false, "\(compare.payload)")
-        XCTAssertEqual(compare.payload["version"] as? String, "0.8")
+        XCTAssertEqual(compare.payload["version"] as? String, "0.9")
         XCTAssertEqual(compare.payload["requires_approval"] as? Bool, false)
         let cmpLoud = compare.payload["loudness"] as? [String: Any] ?? [:]
         let cmpLufs = cmpLoud["integrated_lufs"] as? [String: Any] ?? [:]

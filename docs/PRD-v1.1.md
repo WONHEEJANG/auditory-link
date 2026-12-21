@@ -338,3 +338,34 @@ v0.7 계약(툴 10개·오류 코드·원음 승인·쿨다운·수신처 fail-c
 - `LogicProjectDataMarkerTests` 4개: 마커 이벤트(정렬·link·tick)와 qSxT RTF 이름 매칭 + 0x11 다른 이벤트 무시, 형식 불일치 플래그, RTF CP949/`\uN`/공백 보존, 템포 맵 2개(110→55 BPM)에서 마커 박·초(beat 16 → 15.2727 s)와 `daw.markers`·`tempo_map` JSON.
 - `MixAnalyzerTests` v0.8 5개: analyze `tone_balance`·`loudness_range_hint_lu`, `loudness_mismatch` 가드(동일 구간은 플래그 없음·`mix_flags: none`), 밴드 빌드업 4종(low_end_buildup·mud_buildup·harshness_shift·air_gain), headroom_loss·clipping_increase·mono_regression, crest_reduction.
 - `ServerTests.testCompareRangesEndpointDeltaAndValidation`에 `loudness_guard`·`comparison_flags`·`flag_notes`·`tone_balance` 검증 추가. 헤드리스 E2E `ci_driver.py`에 analyze tone_balance·loudness_range_hint_lu, compare 동일 구간 `comparison_flags:[]`·`loudness_guard.mismatch:false`·`tone_balance`·summary `mix_flags: none` 확인 추가.
+
+## 16. v0.9 구현 변경점 (2026-12-21 · 9차 사이클 — 장르 타깃 비교·Logic 곡 구조 심화·메뉴바 DAW 맥락)
+
+v0.8 계약(툴 10개·오류 코드·원음 승인·쿨다운·수신처 fail-closed·0600)은 그대로 두고, 레퍼런스 파일 없이 쓰는 장르별 톤 밸런스 가이드(`target_genre`)와 Logic `ProjectData`의 박자표 변화·트랙별 노트 활동(마커 구간별 활성 트랙), 메뉴바 DAW 맥락 표시를 추가했다. 프로토콜 `0.9`, MCP `0.9.0`, 앱 `0.9.0`.
+
+### 16.1 장르별 타깃 프로파일 — `analyze_range` `target_genre` (`MixAnalyzer.swift`, `AuditoryLinkServer.swift`, `MCPEngine.swift`)
+- `MixAnalyzer.GenreTargetProfile`: `id`, `displayName`, `aliases`, `lufsMin/Max`, `crestMinDb/MaxDb`, `low/lowMid/mid/high/air Min/MaxPct`(5매크로 share, 각 프로파일 중심값 합 100), 파생 `tiltMinDb/tiltMaxDb = 10log10((high+air)/low)`, `basis`. 7개 프로파일: `pop`, `rock`, `hip_hop`, `rnb`, `lofi`, `jazz`, `edm` (별칭: `hip-hop`, `r&b`, `lo-fi`, `electronic`, `재즈` 등). 범위는 장르별 믹싱 관행 기반 **휴리스틱 참고 범위**로 `basis`·`definitions`에 명시하며 절대 기준으로 제시하지 않는다.
+- 요청 계약: `analyze_range` MCP 입력에 선택 `target_genre: string`, HTTP `POST /v1/analyze` body에 선택 `target_genre`. 문자열이 아니거나 비어 있으면 `BAD_REQUEST`, 미지원 장르면 `BAD_REQUEST` + `details.supported_genres`.
+- 응답: `analyze()` 결과에 `target_comparison` 추가 —
+  - `genre`, `display_name`, `matched`(측정 가능 지표가 있고 편차 0), `measured_metric_count`, `deviation_count`, `basis`, `definitions`.
+  - `metrics{low_share_pct, low_mid_share_pct, mid_share_pct, high_share_pct, air_share_pct, tilt_db, integrated_lufs, crest_factor_db}` 각 `{measured, target_min, target_max, target_center, delta(measured − center), unit, status(below|within|above)}` (측정값 null이면 상태·delta null).
+  - `deviations[{metric, label(bass|low_mid|mid|high|air|tilt|integrated_lufs|crest_factor), direction, delta, delta_unit(pp|dB|LU), measured, target_min, target_max, text}]` — text 예: `"bass +6.2 pp above rnb target (target 30.0–38.0 pp, measured 41.2 pp)"`.
+  - `flags[]` — `{metric}_above_target` / `{metric}_below_target`. `summary` — `target(rnb): …` (편차 없으면 `all measured metrics within target ranges`). `analyze()`의 `summary` 끝에도 `· target(…)`를 덧붙인다.
+- `get_capabilities.analysis`에 `target_genre_arg: "target_genre"`, `target_genres[7]`, `target_profiles[7]`(id·display_name·aliases·loudness_lufs·crest_factor_db·shares_pct·tilt_db·basis), `target_profile_basis` 추가, `metrics`에 `target_comparison` 추가. MCP `analyze_range` 툴 description·inputSchema에 `target_genre` 노출. 기존 `target_genre` 없는 호출의 응답은 불변(`target_comparison` 없음), 파생 측정이라 승인 불요·`measure_only` 허용.
+
+### 16.2 Logic 곡 구조 심화 — 박자표 변화·트랙별 노트 활동 (`DAWLogic.swift`, `DAWModels.swift`)
+- `qSvE` classId `1`(박자표): 80 B 헤더(선두 `0x30`, +0x0B 분모 지수, +0x0C 분자, +0x0F 마지막 변경 플래그, +0x1C 위치=38,400+tick) + 48 B 변경 레코드 ×N + 16 B 꼬리. `LogicProjectDataParser`가 `timeSignatures[]`(tick, numerator, denominator)로 읽고, `LogicProjectParser`가 초기 시그니처와 연속 중복을 제외한 실제 변경을 `session.timeSignatureChanges` → `daw.time_signature_changes[{beat, time_seconds, numerator, denominator}]`로 노출(변경 없으면 `null`).
+- `qSvE` role `0x17` 노트 이벤트(32 B: position u32@+4 − 38,400, velocity byte@+0x0B, pitch byte@+0x0C): payloadSize = 32×N + 16이고 모든 이벤트가 위치·음고·벨로시티 범위를 만족할 때만 노트 시퀀스로 인정(자동화 등 다른 0x17 페이로드는 무시). `qeSM` role `0x17` 트랙 시퀀스의 record `idx`(u32@+8)와 같은 `idx`의 노트 시퀀스를 연결한다.
+- `daw.track_activity`(Logic 세션) = `{basis, tracks[{track_id, track_name, note_count, first_note_beat, last_note_beat, first_note_seconds, last_note_seconds, truncated}], marker_sections[{marker_id, marker_name, start_beat, end_beat, start_seconds, end_seconds, active_track_count, active_tracks[{track_id, track_name, note_count}]}]}` — 마커 구간은 각 마커 tick 이상·다음 마커 tick 미만(마지막 마커는 open-ended)이며 활성 트랙은 노트 수 내림차순. 노트는 시퀀스당 최대 4096개까지 집계(초과 시 `truncated:true` + warning). 리전 배치 오프셋·노트 음고/길이/벨로시티 상세는 노출하지 않는다(`basis`와 `not_extracted`에 명시). `gRuA` 오디오 리전은 실측 샘플이 없어 미파싱.
+- `DAWDataCapabilities.logic`에 `time_signature_changes`·`track_activity` 추가. 어댑터 진단 `extracted`에 `time_signature_changes`·`track_activity`, 카운트 `time_signature_change_count`·`track_activity_count`·`marker_section_count`, `not_extracted` = `["ProjectData: plugins", "clips", "audio_regions_gRuA", "midi_note_details", "automation", "playhead"]`.
+
+### 16.3 메뉴바 DAW 맥락 (`AppState.swift`, `MenuBarView.swift`)
+- `AppState.dawContext`(어댑터·프로젝트·BPM·박자표·key·마커/트랙/노트 트랙 수·마커 목록·복사용 텍스트)를 메뉴를 열 때마다 `refreshDiagnostics()`에서 구축.
+- `MenuBarView` 상단 **"DAW 맥락"** 섹션: `어댑터 · 프로젝트명` / `BPM · 박자표(+변화 N) · key … · 마커 N · 트랙 N · 노트 트랙 N/M · 템포 변화 N` / **"세션 복사"**(클립보드로 DAW·세션·박자표 변화·마커 목록·트랙 노트 활동·마커 구간별 활성 트랙) / **"마커 보기"** 토글(마커 이름·박·초 스크롤 목록). 미연결 시 "DAW 미연결 · 오디오 출력 별칭(Main Mix)만 제공".
+
+### 16.4 검증 기준 (테스트로 고정)
+- `MixAnalyzerTests` v0.9 3개: 프로파일 7종·별칭 해석·중심 share 합 100·tilt 범위·`targetProfilesJSON`, `analyze(targetGenre:"R&B")` 결정론적 편차(1000 Hz 사인 → mid above/low below, `deviations[].text` `mid +… above rnb target`, summary `target(rnb):`), `compareToTarget` within(near target → matched·deviation 0).
+- `LogicProjectDataStructureV09Tests` 4개: 박자표 헤더+변경 2개 파싱·형식 불일치 flag, note 시퀀스·idx 매칭·비노트 0x17 무시, `.logicx` 번들에서 `daw.time_signature_changes`(beat 4 = 2.1818 s @110 BPM)·`track_activity`·`marker_sections` JSON.
+- `ServerTests`: capabilities `analysis.target_genres`/`target_profiles`/metrics, `POST /v1/analyze` `target_genre` 200 + `target_comparison`·summary, 미지원 장르·비문자열 400 `BAD_REQUEST`.
+- `MCPIntegrationTests`: `analyze_range` inputSchema `target_genre`, 호출 시 `target_comparison`·`target(pop):` summary, 미지원 장르 `BAD_REQUEST`.
+- 헤드리스 E2E `ci_driver.py`: capabilities(7 장르·프로파일), `analyze_range` `target_genre:"R&B"` → `genre rnb`·`mid_share_pct_above_target`·`mid +… above rnb target`·summary `target(rnb):`, 미지원 장르 `BAD_REQUEST`, `target_genre` 없는 호출엔 `target_comparison` 없음.

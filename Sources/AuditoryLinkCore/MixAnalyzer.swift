@@ -84,10 +84,244 @@ public enum MixAnalyzer {
         return String(format: "%.\(digits)f%@", value, suffix)
     }
 
+    // MARK: - v0.9: genre target profiles (reference-free mix targets)
+
+    /// A heuristic reference range for a genre so a mix can be checked without a reference track.
+    /// Every field is a deterministic threshold used only to report observed deviations;
+    /// these are genre conventions, not measurements of specific songs.
+    public struct GenreTargetProfile: Equatable {
+        public let id: String
+        public let displayName: String
+        public let aliases: [String]
+        public let lufsMin: Double
+        public let lufsMax: Double
+        public let crestMinDb: Double
+        public let crestMaxDb: Double
+        public let lowMinPct: Double
+        public let lowMaxPct: Double
+        public let lowMidMinPct: Double
+        public let lowMidMaxPct: Double
+        public let midMinPct: Double
+        public let midMaxPct: Double
+        public let highMinPct: Double
+        public let highMaxPct: Double
+        public let airMinPct: Double
+        public let airMaxPct: Double
+        public let basis: String
+
+        /// Target spectral tilt range derived from the share ranges (10*log10((high+air)/low)).
+        public var tiltMinDb: Double { 10.0 * log10((highMinPct + airMinPct) / lowMaxPct) }
+        public var tiltMaxDb: Double { 10.0 * log10((highMaxPct + airMaxPct) / lowMinPct) }
+    }
+
+    public static let targetProfileBasis = "장르별 믹싱·마스터링 관행을 참고해 정한 휴리스틱 목표 범위입니다. 특정 곡의 실측 통계가 아니며 절대 기준이 아닙니다."
+
+    public static let targetProfiles: [GenreTargetProfile] = [
+        GenreTargetProfile(
+            id: "pop", displayName: "Pop", aliases: ["pop", "팝"],
+            lufsMin: -14.0, lufsMax: -10.0, crestMinDb: 8.0, crestMaxDb: 12.0,
+            lowMinPct: 22.0, lowMaxPct: 30.0, lowMidMinPct: 12.0, lowMidMaxPct: 18.0,
+            midMinPct: 24.0, midMaxPct: 32.0, highMinPct: 15.0, highMaxPct: 21.0,
+            airMinPct: 10.0, airMaxPct: 16.0, basis: targetProfileBasis
+        ),
+        GenreTargetProfile(
+            id: "rock", displayName: "Rock", aliases: ["rock", "록"],
+            lufsMin: -13.0, lufsMax: -9.0, crestMinDb: 8.0, crestMaxDb: 13.0,
+            lowMinPct: 26.0, lowMaxPct: 34.0, lowMidMinPct: 12.0, lowMidMaxPct: 18.0,
+            midMinPct: 23.0, midMaxPct: 31.0, highMinPct: 16.0, highMaxPct: 22.0,
+            airMinPct: 6.0, airMaxPct: 12.0, basis: targetProfileBasis
+        ),
+        GenreTargetProfile(
+            id: "hip_hop", displayName: "Hip-Hop", aliases: ["hip_hop", "hiphop", "hip hop", "hip-hop", "힙합"],
+            lufsMin: -14.0, lufsMax: -9.0, crestMinDb: 8.0, crestMaxDb: 12.0,
+            lowMinPct: 34.0, lowMaxPct: 44.0, lowMidMinPct: 12.0, lowMidMaxPct: 18.0,
+            midMinPct: 20.0, midMaxPct: 28.0, highMinPct: 12.0, highMaxPct: 18.0,
+            airMinPct: 4.0, airMaxPct: 10.0, basis: targetProfileBasis
+        ),
+        GenreTargetProfile(
+            id: "rnb", displayName: "R&B", aliases: ["rnb", "r&b", "r and b", "알앤비"],
+            lufsMin: -15.0, lufsMax: -11.0, crestMinDb: 8.0, crestMaxDb: 12.0,
+            lowMinPct: 30.0, lowMaxPct: 38.0, lowMidMinPct: 12.0, lowMidMaxPct: 18.0,
+            midMinPct: 22.0, midMaxPct: 30.0, highMinPct: 13.0, highMaxPct: 19.0,
+            airMinPct: 6.0, airMaxPct: 12.0, basis: targetProfileBasis
+        ),
+        GenreTargetProfile(
+            id: "lofi", displayName: "Lo-Fi", aliases: ["lofi", "lo-fi", "lo fi", "로파이"],
+            lufsMin: -16.0, lufsMax: -11.0, crestMinDb: 9.0, crestMaxDb: 14.0,
+            lowMinPct: 28.0, lowMaxPct: 38.0, lowMidMinPct: 16.0, lowMidMaxPct: 26.0,
+            midMinPct: 18.0, midMaxPct: 28.0, highMinPct: 10.0, highMaxPct: 16.0,
+            airMinPct: 6.0, airMaxPct: 14.0, basis: targetProfileBasis
+        ),
+        GenreTargetProfile(
+            id: "jazz", displayName: "Jazz", aliases: ["jazz", "재즈"],
+            lufsMin: -18.0, lufsMax: -12.0, crestMinDb: 10.0, crestMaxDb: 16.0,
+            lowMinPct: 24.0, lowMaxPct: 34.0, lowMidMinPct: 12.0, lowMidMaxPct: 22.0,
+            midMinPct: 24.0, midMaxPct: 32.0, highMinPct: 12.0, highMaxPct: 18.0,
+            airMinPct: 8.0, airMaxPct: 14.0, basis: targetProfileBasis
+        ),
+        GenreTargetProfile(
+            id: "edm", displayName: "EDM", aliases: ["edm", "electronic", "일렉트로닉"],
+            lufsMin: -10.0, lufsMax: -6.0, crestMinDb: 6.0, crestMaxDb: 11.0,
+            lowMinPct: 32.0, lowMaxPct: 42.0, lowMidMinPct: 10.0, lowMidMaxPct: 16.0,
+            midMinPct: 20.0, midMaxPct: 28.0, highMinPct: 14.0, highMaxPct: 20.0,
+            airMinPct: 6.0, airMaxPct: 12.0, basis: targetProfileBasis
+        )
+    ]
+
+    public static var targetProfileIds: [String] { return targetProfiles.map { $0.id } }
+
+    public static func normalizeGenreKey(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        s = s.replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "_", with: "").replacingOccurrences(of: " ", with: "")
+        return s
+    }
+
+    /// Resolves a genre id/alias case-insensitively (e.g. "R&B" → rnb, "lo-fi" → lofi). Nil when unknown.
+    public static func resolveTargetProfile(_ raw: String) -> GenreTargetProfile? {
+        let key = normalizeGenreKey(raw)
+        guard !key.isEmpty else { return nil }
+        for profile in targetProfiles {
+            if normalizeGenreKey(profile.id) == key || normalizeGenreKey(profile.displayName) == key { return profile }
+            for alias in profile.aliases where normalizeGenreKey(alias) == key { return profile }
+        }
+        return nil
+    }
+
+    /// Public profile list for `get_capabilities.analysis.target_profiles`.
+    public static func targetProfilesJSON() -> [[String: Any]] {
+        return targetProfiles.map { p in
+            var shares: [String: Any] = [:]
+            shares["low"] = ["min": p.lowMinPct, "max": p.lowMaxPct]
+            shares["low_mid"] = ["min": p.lowMidMinPct, "max": p.lowMidMaxPct]
+            shares["mid"] = ["min": p.midMinPct, "max": p.midMaxPct]
+            shares["high"] = ["min": p.highMinPct, "max": p.highMaxPct]
+            shares["air"] = ["min": p.airMinPct, "max": p.airMaxPct]
+            return [
+                "id": p.id,
+                "display_name": p.displayName,
+                "aliases": p.aliases,
+                "loudness_lufs": ["min": p.lufsMin, "max": p.lufsMax],
+                "crest_factor_db": ["min": p.crestMinDb, "max": p.crestMaxDb],
+                "shares_pct": shares,
+                "tilt_db": ["min": alRound(p.tiltMinDb, 2), "max": alRound(p.tiltMaxDb, 2)],
+                "basis": p.basis
+            ] as [String: Any]
+        }
+    }
+
+    /// Compares an `analyze()` result with a genre target profile. Deterministic observed deviations only.
+    public static func compareToTarget(analysis: [String: Any], profile: GenreTargetProfile) -> [String: Any] {
+        let lufs = nestedNumber(analysis, ["loudness", "integrated_lufs"])
+        let crest = nestedNumber(analysis, ["levels", "crest_factor_db"])
+        let low = nestedNumber(analysis, ["tone_balance", "low_share_pct"])
+        let lowMid = nestedNumber(analysis, ["tone_balance", "low_mid_share_pct"])
+        let mid = nestedNumber(analysis, ["tone_balance", "mid_share_pct"])
+        let high = nestedNumber(analysis, ["tone_balance", "high_share_pct"])
+        let air = nestedNumber(analysis, ["tone_balance", "air_share_pct"])
+        let tilt = nestedNumber(analysis, ["tone_balance", "tilt_db"])
+
+        func metricRow(_ measured: Double?, min: Double, max: Double, unit: String) -> [String: Any] {
+            let center = (min + max) / 2.0
+            var row: [String: Any] = [
+                "measured": measured.map { alRound($0, 2) as Any } ?? NSNull(),
+                "target_min": alRound(min, 2),
+                "target_max": alRound(max, 2),
+                "target_center": alRound(center, 2),
+                "unit": unit,
+                "status": NSNull(),
+                "delta": NSNull()
+            ]
+            if let m = measured, m.isFinite {
+                row["delta"] = alRound(m - center, 2)
+                if m < min { row["status"] = "below" }
+                else if m > max { row["status"] = "above" }
+                else { row["status"] = "within" }
+            }
+            return row
+        }
+
+        let metrics: [String: Any] = [
+            "low_share_pct": metricRow(low, min: profile.lowMinPct, max: profile.lowMaxPct, unit: "pp"),
+            "low_mid_share_pct": metricRow(lowMid, min: profile.lowMidMinPct, max: profile.lowMidMaxPct, unit: "pp"),
+            "mid_share_pct": metricRow(mid, min: profile.midMinPct, max: profile.midMaxPct, unit: "pp"),
+            "high_share_pct": metricRow(high, min: profile.highMinPct, max: profile.highMaxPct, unit: "pp"),
+            "air_share_pct": metricRow(air, min: profile.airMinPct, max: profile.airMaxPct, unit: "pp"),
+            "tilt_db": metricRow(tilt, min: profile.tiltMinDb, max: profile.tiltMaxDb, unit: "dB"),
+            "integrated_lufs": metricRow(lufs, min: profile.lufsMin, max: profile.lufsMax, unit: "LUFS"),
+            "crest_factor_db": metricRow(crest, min: profile.crestMinDb, max: profile.crestMaxDb, unit: "dB")
+        ]
+
+        let entries: [(metric: String, label: String, measured: Double?, min: Double, max: Double, unit: String, deltaUnit: String)] = [
+            ("low_share_pct", "bass", low, profile.lowMinPct, profile.lowMaxPct, "pp", "pp"),
+            ("low_mid_share_pct", "low_mid", lowMid, profile.lowMidMinPct, profile.lowMidMaxPct, "pp", "pp"),
+            ("mid_share_pct", "mid", mid, profile.midMinPct, profile.midMaxPct, "pp", "pp"),
+            ("high_share_pct", "high", high, profile.highMinPct, profile.highMaxPct, "pp", "pp"),
+            ("air_share_pct", "air", air, profile.airMinPct, profile.airMaxPct, "pp", "pp"),
+            ("tilt_db", "tilt", tilt, profile.tiltMinDb, profile.tiltMaxDb, "dB", "dB"),
+            ("integrated_lufs", "integrated_lufs", lufs, profile.lufsMin, profile.lufsMax, "LUFS", "LU"),
+            ("crest_factor_db", "crest_factor", crest, profile.crestMinDb, profile.crestMaxDb, "dB", "dB")
+        ]
+        var deviations: [[String: Any]] = []
+        var flags: [String] = []
+        var texts: [String] = []
+        var measuredCount = 0
+        for e in entries {
+            guard let m = e.measured, m.isFinite else { continue }
+            measuredCount += 1
+            let direction: String
+            if m < e.min { direction = "below" }
+            else if m > e.max { direction = "above" }
+            else { continue }
+            let center = (e.min + e.max) / 2.0
+            let delta = m - center
+            let flag = direction == "above" ? "\(e.metric)_above_target" : "\(e.metric)_below_target"
+            flags.append(flag)
+            let text = "\(e.label) \(String(format: "%+.1f", delta)) \(e.deltaUnit) \(direction) \(profile.id) target (target \(String(format: "%.1f", e.min))–\(String(format: "%.1f", e.max)) \(e.unit), measured \(String(format: "%.1f", m)) \(e.unit))"
+            texts.append(text)
+            deviations.append([
+                "metric": e.metric,
+                "label": e.label,
+                "direction": direction,
+                "delta": alRound(delta, 2),
+                "delta_unit": e.deltaUnit,
+                "measured": alRound(m, 2),
+                "target_min": alRound(e.min, 2),
+                "target_max": alRound(e.max, 2),
+                "text": text
+            ] as [String: Any])
+        }
+        let summary: String
+        if measuredCount == 0 {
+            summary = "target(\(profile.id)): no measurable metrics"
+        } else if deviations.isEmpty {
+            summary = "target(\(profile.id)): all measured metrics within target ranges"
+        } else {
+            summary = "target(\(profile.id)): " + texts.joined(separator: "; ")
+        }
+        return [
+            "genre": profile.id,
+            "display_name": profile.displayName,
+            "matched": deviations.isEmpty && measuredCount > 0,
+            "measured_metric_count": measuredCount,
+            "deviation_count": deviations.count,
+            "metrics": metrics,
+            "deviations": deviations,
+            "flags": flags,
+            "summary": summary,
+            "basis": profile.basis,
+            "definitions": [
+                "delta": "measured − target_center (target_min과 target_max의 중간값). share는 pp, loudness는 LU, 나머지는 dB 단위.",
+                "status": "below = target_min 미만, within = 범위 안, above = target_max 초과",
+                "target_min_max": "장르 관행 기반 휴리스틱 참고 범위(측정값에 대한 절대 기준이 아님)"
+            ] as [String: Any]
+        ]
+    }
+
     // MARK: - Entry point
 
     /// Analyzes the whole range audio. `left` and `right` are 48 kHz float samples.
-    public static func analyze(left: [Float], right: [Float], sampleRate: Int = ALSampleRate, durationMs: Int) -> [String: Any] {
+    /// v0.9: when `targetGenre` matches a genre profile, `target_comparison` is appended.
+    public static func analyze(left: [Float], right: [Float], sampleRate: Int = ALSampleRate, durationMs: Int, targetGenre: String? = nil) -> [String: Any] {
         let n = min(left.count, right.count)
         let dn = Double(max(1, n))
 
@@ -296,7 +530,7 @@ public enum MixAnalyzer {
         }
         let summary = "peak \(fmt(peakMaxDb, suffix: " dBFS")) · RMS \(fmt(overallRmsDb, suffix: " dBFS")) · crest \(fmt(crestDb, suffix: " dB")) · headroom \(fmt(headroomDb, suffix: " dB")) · LUFS \(fmt(loud.integrated)) · correlation \(fmt(correlation)) · mono loss \(fmt(monoLossDb, suffix: " dB")) · centroid \(fmt(spec.centroidHz, 0, suffix: " Hz")) · dominant band \(spec.dominantBand ?? "n/a") · tone \(toneText)"
 
-        let obj: [String: Any] = [
+        var obj: [String: Any] = [
             "duration_ms": durationMs,
             "sample_rate_hz": sampleRate,
             "channels": ["L", "R"],
@@ -321,9 +555,17 @@ public enum MixAnalyzer {
                 "loudness": "ITU-R BS.1770-4 K-weighting biquads (48 kHz), 400 ms blocks 75 % overlap, absolute gate -70 LUFS, relative gate -10 LU",
                 "spectrum": "Hann-windowed 2048-point FFT (hop 1024), mono mix 0.5L+0.5R, per-band mean-square integrated over analyzed frames",
                 "tone_balance": "macro-band share sums of the 8-band share_pct (low=sub+bass, low_mid=low_mid, mid=mid, high=high_mid+presence, air=brilliance+air); tilt_db = 10*log10((high+air share)/(low share))",
-                "loudness_range_hint_lu": "momentary_max_lufs - integrated_lufs (짧은 구간 다이나믹 힌트; EBU LRA 대체가 아님)"
+                "loudness_range_hint_lu": "momentary_max_lufs - integrated_lufs (짧은 구간 다이나믹 힌트; EBU LRA 대체가 아님)",
+                "target_comparison": "analyze_range의 선택 인자 target_genre(\(targetProfileIds.joined(separator: ", ")))로 장르 목표 프로파일과 비교한 편차(관측값 − 목표 중앙값)를 target_comparison에 반환"
             ] as [String: Any]
         ]
+        if let raw = targetGenre, let profile = resolveTargetProfile(raw) {
+            let target = compareToTarget(analysis: obj, profile: profile)
+            obj["target_comparison"] = target
+            if let targetSummary = target["summary"] as? String {
+                obj["summary"] = summary + " · " + targetSummary
+            }
+        }
         return obj
     }
 

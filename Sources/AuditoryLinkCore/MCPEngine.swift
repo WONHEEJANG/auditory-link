@@ -65,7 +65,7 @@ public final class URLSessionTransport: HTTPTransport {
 /// loopback HTTP API using the per-install token from endpoint.json.
 public final class MCPEngine {
     public static let serverName = "auditory-link"
-    public static let serverVersion = "0.8.0"
+    public static let serverVersion = "0.9.0"
     public static let supportedProtocolVersions = ["2024-11-05", "2025-03-26", "2025-06-18"]
     public static let latestProtocolVersion = "2025-06-18"
 
@@ -123,7 +123,7 @@ public final class MCPEngine {
                 "protocolVersion": negotiatedProtocolVersion,
                 "capabilities": ["tools": ["listChanged": false]],
                 "serverInfo": ["name": MCPEngine.serverName, "version": MCPEngine.serverVersion],
-                "instructions": "Auditory Link는 DAW의 최근 오디오(측정값·스펙트로그램·승인된 원음)와 DAW 세션 데이터를 기존 AI 에이전트에 전달하는 로컬 MCP 서버입니다. 순서: get_capabilities → get_session(detail=\"summary\"|\"full\", track_ids 선택) → (필요 시) get_track_detail / get_midi_notes → measure_range → analyze_range(믹스 진단: 클리핑/헤드룸·크레스트·모노 위상 상관·스테레오 밸런스·LUFS 라우드니스·8밴드 스펙트럼 밸런스·플래그, 승인 불요) → compare_ranges(두 구간 A/B 비교: LUFS·8밴드·톤 밸런스·스테레오·헤드룸·플래그 차이, delta=B−A, comparison_flags·loudness_guard·tone_balance 포함, 승인 불요) → get_spectrogram 또는 get_audio. get_session은 DAW 어댑터가 연결되면 세션 전역(DAW·프로젝트·템포·박자표·샘플레이트·플레이헤드·선택 구간·루프·마커·마스터 버스)과 트랙 목록(id·이름·유형·음소거·솔로·암·볼륨 dB·팬·색·입출력 라우팅·플러그인·센드·클립)을 반환합니다. detail=\"full\"은 플러그인 체인/파라미터·센드·클립을 포함하고, get_track_detail은 한 트랙의 플러그인 파라미터·오토메이션 커브·클립·선택적 MIDI 노트를, get_midi_notes는 [pitch, velocity, startBeat, durationBeats, channel] 배열을 반환합니다. DAW 어댑터가 없으면 트랙은 Main Mix 별칭 1개이고 상세 툴은 UNSUPPORTED를 반환합니다. get_audio(원음 WAV)는 사용자의 1회 승인이 필요하며, 승인 전 호출은 isError:true와 error.code=APPROVAL_PENDING을 반환합니다. 사용자가 앱 승인 창에서 허용한 뒤 30초 안에 같은 인자로 다시 호출하세요. 승인 요청이 만료되거나 거절되면 같은 수신처·세션은 60초 쿨다운에 들어가, 그 동안 get_audio는 새 승인 창 없이 POLICY_DENIED(reason=approval_cooldown, retry_after_seconds 포함)를 반환하므로 retry_after_seconds 뒤에 다시 시도하세요. 오류 코드: NO_SIGNAL, NOT_ENOUGH_AUDIO, STALE_RANGE, POLICY_DENIED, APPROVAL_PENDING, UNSUPPORTED, TOO_LARGE, NOT_FOUND, BAD_REQUEST."
+                "instructions": "Auditory Link는 DAW의 최근 오디오(측정값·스펙트로그램·승인된 원음)와 DAW 세션 데이터를 기존 AI 에이전트에 전달하는 로컬 MCP 서버입니다. 순서: get_capabilities → get_session(detail=\"summary\"|\"full\", track_ids 선택) → (필요 시) get_track_detail / get_midi_notes → measure_range → analyze_range(믹스 진단: 클리핑/헤드룸·크레스트·모노 위상 상관·스테레오 밸런스·LUFS 라우드니스·8밴드 스펙트럼 밸런스·플래그, 승인 불요; 선택 인자 target_genre로 장르 타깃 대비 target_comparison 반환) → compare_ranges(두 구간 A/B 비교: LUFS·8밴드·톤 밸런스·스테레오·헤드룸·플래그 차이, delta=B−A, comparison_flags·loudness_guard·tone_balance 포함, 승인 불요) → get_spectrogram 또는 get_audio. analyze_range의 target_genre(pop·rock·hip_hop·rnb·lofi·jazz·edm 또는 별칭 r&b·lo-fi·hip-hop·electronic)는 레퍼런스 파일 없이 현재 구간을 장르 목표 프로파일과 비교해 target_comparison{metrics·deviations·flags·summary}를 돌려줍니다. get_session은 DAW 어댑터가 연결되면 세션 전역(DAW·프로젝트·템포·박자표·샘플레이트·플레이헤드·선택 구간·루프·마커·마스터 버스·time_signature_changes)과 트랙 목록(id·이름·유형·음소거·솔로·암·볼륨 dB·팬·색·입출력 라우팅·플러그인·센드·클립)을 반환합니다. Logic 어댑터는 track_activity(트랙별 노트 활동·마커 구간별 활성 트랙)도 제공합니다. detail=\"full\"은 플러그인 체인/파라미터·센드·클립을 포함하고, get_track_detail은 한 트랙의 플러그인 파라미터·오토메이션 커브·클립·선택적 MIDI 노트를, get_midi_notes는 [pitch, velocity, startBeat, durationBeats, channel] 배열을 반환합니다. DAW 어댑터가 없으면 트랙은 Main Mix 별칭 1개이고 상세 툴은 UNSUPPORTED를 반환합니다. get_audio(원음 WAV)는 사용자의 1회 승인이 필요하며, 승인 전 호출은 isError:true와 error.code=APPROVAL_PENDING을 반환합니다. 사용자가 앱 승인 창에서 허용한 뒤 30초 안에 같은 인자로 다시 호출하세요. 승인 요청이 만료되거나 거절되면 같은 수신처·세션은 60초 쿨다운에 들어가, 그 동안 get_audio는 새 승인 창 없이 POLICY_DENIED(reason=approval_cooldown, retry_after_seconds 포함)를 반환하므로 retry_after_seconds 뒤에 다시 시도하세요. 오류 코드: NO_SIGNAL, NOT_ENOUGH_AUDIO, STALE_RANGE, POLICY_DENIED, APPROVAL_PENDING, UNSUPPORTED, TOO_LARGE, NOT_FOUND, BAD_REQUEST."
             ]
             return response(id: idAny, result: result)
 
@@ -276,12 +276,13 @@ public final class MCPEngine {
         ],
         [
             "name": "analyze_range",
-            "description": "measure_range로 만든 range_id 구간의 믹스 진단(파생 측정·분석, 원음 아님 → 원음 승인 불요)을 반환합니다. levels: 채널별 피크/RMS dBFS·크레스트 팩터 dB·헤드룸 dB·풀스케일 샘플 수(clipped_samples)·DC 오프셋. dynamics: 250 ms 창별 RMS 최소/최대/범위 dB. stereo: L/R 위상 상관계수(−1..1)·모노 합산 손실 dB·L/R 밸런스 dB·사이드/미드 에너지 비 dB. loudness: ITU-R BS.1770-4 integrated LUFS(400 ms 블록·75 % 오버랩·−70/−10 LU 게이팅)와 최대 momentary(400 ms) LUFS. spectrum: 8개 대역 에너지(sub 20–60, bass 60–250, low_mid 250–500, mid 500–2000, high_mid 2000–4000, presence 4000–6000, brilliance 6000–12000, air 12000–20000 Hz)의 energy_dbfs·share_pct, 스펙트럴 센트로이드 Hz, dominant_band. tone_balance: 대역 묶음 share_pct 합(low=sub+bass, low_mid, mid, high=high_mid+presence, air=brilliance+air)과 tilt_db(10log10((high+air)/low))로 톤 밸런스를 요약. dynamics.loudness_range_hint_lu: momentary_max − integrated LUFS 다이나믹 힌트. flags: 임계값 조건 목록(clipping_detected, low_headroom, negative_phase_correlation, low_phase_correlation, dc_offset, stereo_imbalance, silent_range). summary 문자열과 method(계산 기준) 포함. 모든 수치는 관측값이고 원인 추정은 하지 않습니다. 같은 수신처·회차 규칙이 적용되며 get_audio처럼 사용자 승인은 필요 없습니다.",
+            "description": "measure_range로 만든 range_id 구간의 믹스 진단(파생 측정·분석, 원음 아님 → 원음 승인 불요)을 반환합니다. levels: 채널별 피크/RMS dBFS·크레스트 팩터 dB·헤드룸 dB·풀스케일 샘플 수(clipped_samples)·DC 오프셋. dynamics: 250 ms 창별 RMS 최소/최대/범위 dB. stereo: L/R 위상 상관계수(−1..1)·모노 합산 손실 dB·L/R 밸런스 dB·사이드/미드 에너지 비 dB. loudness: ITU-R BS.1770-4 integrated LUFS(400 ms 블록·75 % 오버랩·−70/−10 LU 게이팅)와 최대 momentary(400 ms) LUFS. spectrum: 8개 대역 에너지(sub 20–60, bass 60–250, low_mid 250–500, mid 500–2000, high_mid 2000–4000, presence 4000–6000, brilliance 6000–12000, air 12000–20000 Hz)의 energy_dbfs·share_pct, 스펙트럴 센트로이드 Hz, dominant_band. tone_balance: 대역 묶음 share_pct 합(low=sub+bass, low_mid, mid, high=high_mid+presence, air=brilliance+air)과 tilt_db(10log10((high+air)/low))로 톤 밸런스를 요약. dynamics.loudness_range_hint_lu: momentary_max − integrated LUFS 다이나믹 힌트. flags: 임계값 조건 목록(clipping_detected, low_headroom, negative_phase_correlation, low_phase_correlation, dc_offset, stereo_imbalance, silent_range). summary 문자열과 method(계산 기준) 포함. v0.9: 선택 인자 target_genre(pop·rock·hip_hop·rnb·lofi·jazz·edm 또는 별칭 r&b·lo-fi·hip-hop·electronic)를 주면 레퍼런스 없이 장르 타깃 프로파일과 비교한 target_comparison{genre, display_name, matched, deviation_count, metrics{low_share_pct·low_mid_share_pct·mid_share_pct·high_share_pct·air_share_pct·tilt_db·integrated_lufs·crest_factor_db: measured·target_min·target_max·target_center·delta·status}, deviations[{metric·label·direction·delta·delta_unit·measured·target_min·target_max·text}], flags, summary}를 추가로 반환합니다(예: \"bass +6.2 pp above rnb target\"). 장르 목표 범위는 장르별 믹싱 관행 기반 휴리스틱 참고 범위입니다. 모든 수치는 관측값이고 원인 추정은 하지 않습니다. 같은 수신처·회차 규칙이 적용되며 get_audio처럼 사용자 승인은 필요 없습니다.",
             "inputSchema": [
                 "type": "object",
                 "properties": [
                     "session_id": ["type": "string", "description": "get_session이 반환한 session_id"],
-                    "range_id": ["type": "string", "description": "measure_range가 반환한 range_id"]
+                    "range_id": ["type": "string", "description": "measure_range가 반환한 range_id"],
+                    "target_genre": ["type": "string", "description": "선택: 장르 타깃 비교 (pop, rock, hip_hop, rnb, lofi, jazz, edm; 별칭 r&b·lo-fi·hip-hop·electronic 허용)"]
                 ],
                 "required": ["session_id", "range_id"],
                 "additionalProperties": false
@@ -446,7 +447,14 @@ public final class MCPEngine {
             }
             method = "POST"
             path = "/v1/analyze"
-            body = ["session_id": sessionId, "range_id": rangeId]
+            var analyzeBody: [String: Any] = ["session_id": sessionId, "range_id": rangeId]
+            if let rawGenre = arguments["target_genre"], !(rawGenre is NSNull) {
+                guard let genre = rawGenre as? String, !genre.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return toolError(requestId: requestId, code: ALErrorCode.badRequest.rawValue, message: "target_genre는 비어 있지 않은 문자열이어야 합니다(\(MixAnalyzer.targetProfileIds.joined(separator: ", "))).")
+                }
+                analyzeBody["target_genre"] = genre
+            }
+            body = analyzeBody
         case "compare_ranges":
             guard let sessionId = arguments["session_id"] as? String, !sessionId.isEmpty else {
                 return toolError(requestId: requestId, code: ALErrorCode.badRequest.rawValue, message: "session_id(문자열)가 필요합니다.")

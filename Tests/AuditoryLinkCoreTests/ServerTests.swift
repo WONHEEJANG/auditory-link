@@ -31,7 +31,7 @@ final class ServerTests: XCTestCase {
 
         let ok = await httpCall(server: server, method: "GET", path: "/v1/capabilities", requestId: "req-test-42")
         XCTAssertEqual(ok.status, 200)
-        XCTAssertEqual(ok.json["version"] as? String, "0.8")
+        XCTAssertEqual(ok.json["version"] as? String, "0.9")
         XCTAssertEqual(ok.json["request_id"] as? String, "req-test-42")
 
         let unknown = await httpCall(server: server, method: "GET", path: "/v1/nope")
@@ -64,7 +64,7 @@ final class ServerTests: XCTestCase {
         let cap = await httpCall(server: server, method: "GET", path: "/v1/capabilities")
         XCTAssertEqual(cap.status, 200)
         let json = cap.json
-        XCTAssertEqual(json["version"] as? String, "0.8")
+        XCTAssertEqual(json["version"] as? String, "0.9")
         XCTAssertEqual(json["state"] as? String, "capturing")
         let capture = json["capture"] as? [String: Any] ?? [:]
         XCTAssertEqual(capture["active"] as? Bool, true)
@@ -98,6 +98,11 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(analysis["requires_approval"] as? Bool, false)
         XCTAssertEqual(analysis["loudness_standard"] as? String, "ITU-R BS.1770-4")
         XCTAssertEqual((analysis["bands"] as? [[String: Any]])?.count, 8)
+        XCTAssertTrue((analysis["metrics"] as? [String] ?? []).contains("target_comparison"))
+        XCTAssertEqual(analysis["target_genre_arg"] as? String, "target_genre")
+        XCTAssertEqual(analysis["target_genres"] as? [String], ["pop", "rock", "hip_hop", "rnb", "lofi", "jazz", "edm"])
+        XCTAssertEqual((analysis["target_profiles"] as? [[String: Any]])?.count, 7)
+        XCTAssertNotNil(analysis["target_profile_basis"] as? String)
         let adapter = json["session_adapter"] as? [String: Any] ?? [:]
         XCTAssertEqual(adapter["daw_session_supported"] as? Bool, false)
         XCTAssertEqual(adapter["per_track_signal"] as? Bool, false)
@@ -183,7 +188,7 @@ final class ServerTests: XCTestCase {
         // 1) measure_range (500 ms → 2 windows)
         let measure = await httpCall(server: server, method: "POST", path: "/v1/measure", body: ["session_id": sid, "duration_ms": 500], requestId: "req-m1")
         XCTAssertEqual(measure.status, 200)
-        XCTAssertEqual(measure.json["version"] as? String, "0.8")
+        XCTAssertEqual(measure.json["version"] as? String, "0.9")
         XCTAssertEqual(measure.json["request_id"] as? String, "req-m1")
         XCTAssertEqual(measure.json["range_id"] as? String, "r1")
         XCTAssertEqual(measure.json["pass_id"] as? String, "p1")
@@ -346,7 +351,7 @@ final class ServerTests: XCTestCase {
         let analysis = await httpCall(server: server, method: "POST", path: "/v1/analyze", body: ["session_id": sid, "range_id": rangeId], requestId: "req-a2")
         XCTAssertEqual(analysis.status, 200, "error: \(analysis.json)")
         let json = analysis.json
-        XCTAssertEqual(json["version"] as? String, "0.8")
+        XCTAssertEqual(json["version"] as? String, "0.9")
         XCTAssertEqual(json["request_id"] as? String, "req-a2")
         XCTAssertEqual(json["range_id"] as? String, rangeId)
         XCTAssertEqual(json["session_id"] as? String, sid)
@@ -421,6 +426,21 @@ final class ServerTests: XCTestCase {
         server.setPolicyMode(.measureOnly)
         let measureOnly = await httpCall(server: server, method: "POST", path: "/v1/analyze", body: ["session_id": sid, "range_id": rangeId])
         XCTAssertEqual(measureOnly.status, 200)
+
+        // v0.9: target_genre compares the range against a genre target profile (aliases accepted).
+        let targeted = await httpCall(server: server, method: "POST", path: "/v1/analyze", body: ["session_id": sid, "range_id": rangeId, "target_genre": "R&B"])
+        XCTAssertEqual(targeted.status, 200, "error: \(targeted.json)")
+        let target = targeted.json["target_comparison"] as? [String: Any] ?? [:]
+        XCTAssertEqual(target["genre"] as? String, "rnb")
+        XCTAssertEqual(target["matched"] as? Bool, false)
+        XCTAssertTrue((targeted.json["summary"] as? String ?? "").contains("target(rnb):"))
+        XCTAssertGreaterThan((target["deviations"] as? [[String: Any]])?.count ?? 0, 0)
+        let badGenre = await httpCall(server: server, method: "POST", path: "/v1/analyze", body: ["session_id": sid, "range_id": rangeId, "target_genre": "polka"])
+        XCTAssertEqual(badGenre.status, 400)
+        XCTAssertEqual(errorCode(badGenre.json), "BAD_REQUEST")
+        let notString = await httpCall(server: server, method: "POST", path: "/v1/analyze", body: ["session_id": sid, "range_id": rangeId, "target_genre": 42])
+        XCTAssertEqual(notString.status, 400)
+        XCTAssertEqual(errorCode(notString.json), "BAD_REQUEST")
     }
 
     // MARK: Expiry & policy
@@ -701,7 +721,7 @@ final class ServerTests: XCTestCase {
         let cmp = await httpCall(server: server, method: "POST", path: "/v1/compare", body: ["session_id": sid, "range_id_a": rangeA, "range_id_b": rangeB], requestId: "req-cmp")
         XCTAssertEqual(cmp.status, 200, "error: \(cmp.json)")
         let json = cmp.json
-        XCTAssertEqual(json["version"] as? String, "0.8")
+        XCTAssertEqual(json["version"] as? String, "0.9")
         XCTAssertEqual(json["request_id"] as? String, "req-cmp")
         XCTAssertEqual(json["session_id"] as? String, sid)
         XCTAssertEqual(json["requires_approval"] as? Bool, false)

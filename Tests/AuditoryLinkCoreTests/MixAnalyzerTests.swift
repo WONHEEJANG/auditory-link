@@ -418,4 +418,79 @@ final class MixAnalyzerTests: XCTestCase {
         let flags = out["comparison_flags"] as? [String] ?? []
         XCTAssertTrue(flags.contains("crest_reduction"), "\(flags)")
     }
+
+    // MARK: - v0.9 genre target profiles (reference-free mix targets)
+
+    func testTargetProfilesResolveAliasesAndShareCentersSumTo100() {
+        XCTAssertEqual(MixAnalyzer.targetProfiles.count, 7)
+        XCTAssertEqual(MixAnalyzer.targetProfileIds, ["pop", "rock", "hip_hop", "rnb", "lofi", "jazz", "edm"])
+        XCTAssertEqual(MixAnalyzer.resolveTargetProfile("R&B")?.id, "rnb")
+        XCTAssertEqual(MixAnalyzer.resolveTargetProfile("r and b")?.id, "rnb")
+        XCTAssertEqual(MixAnalyzer.resolveTargetProfile("hip-hop")?.id, "hip_hop")
+        XCTAssertEqual(MixAnalyzer.resolveTargetProfile("Hip Hop")?.id, "hip_hop")
+        XCTAssertEqual(MixAnalyzer.resolveTargetProfile("lo-fi")?.id, "lofi")
+        XCTAssertEqual(MixAnalyzer.resolveTargetProfile("EDM")?.id, "edm")
+        XCTAssertEqual(MixAnalyzer.resolveTargetProfile("electronic")?.id, "edm")
+        XCTAssertEqual(MixAnalyzer.resolveTargetProfile("JAZZ")?.id, "jazz")
+        XCTAssertNil(MixAnalyzer.resolveTargetProfile(""))
+        XCTAssertNil(MixAnalyzer.resolveTargetProfile("polka"))
+        for p in MixAnalyzer.targetProfiles {
+            let center = (p.lowMinPct + p.lowMaxPct) / 2 + (p.lowMidMinPct + p.lowMidMaxPct) / 2 + (p.midMinPct + p.midMaxPct) / 2 + (p.highMinPct + p.highMaxPct) / 2 + (p.airMinPct + p.airMaxPct) / 2
+            XCTAssertEqual(center, 100.0, accuracy: 0.001, p.id)
+            XCTAssertLessThan(p.tiltMinDb, p.tiltMaxDb, p.id)
+        }
+        let json = MixAnalyzer.targetProfilesJSON()
+        XCTAssertEqual(json.count, 7)
+        XCTAssertEqual(json[0]["id"] as? String, "pop")
+        XCTAssertNotNil((json[0]["shares_pct"] as? [String: Any])?["low"])
+        XCTAssertNotNil((json[0]["tilt_db"] as? [String: Any])?["min"])
+    }
+
+    func testAnalyzeWithTargetGenreReturnsDeterministicDeviations() {
+        let (l, r) = sineSamples(frames: 48000, frequency: 1000, ampL: 0.5, ampR: 0.5)
+        let plain = MixAnalyzer.analyze(left: l, right: r, durationMs: 1000)
+        XCTAssertNil(plain["target_comparison"])
+        let out = MixAnalyzer.analyze(left: l, right: r, durationMs: 1000, targetGenre: "R&B")
+        let target = out["target_comparison"] as? [String: Any] ?? [:]
+        XCTAssertEqual(target["genre"] as? String, "rnb")
+        XCTAssertEqual(target["display_name"] as? String, "R&B")
+        XCTAssertEqual(target["matched"] as? Bool, false)
+        let metrics = target["metrics"] as? [String: Any] ?? [:]
+        let midRow = metrics["mid_share_pct"] as? [String: Any] ?? [:]
+        XCTAssertEqual(midRow["status"] as? String, "above")
+        XCTAssertEqual(doubleValue(midRow["measured"]) ?? 0, 100.0, accuracy: 1.0)
+        XCTAssertEqual(doubleValue(midRow["target_center"]) ?? 0, 26.0, accuracy: 0.01)
+        let lowRow = metrics["low_share_pct"] as? [String: Any] ?? [:]
+        XCTAssertEqual(lowRow["status"] as? String, "below")
+        let flags = target["flags"] as? [String] ?? []
+        XCTAssertTrue(flags.contains("mid_share_pct_above_target"), "\(flags)")
+        XCTAssertTrue(flags.contains("low_share_pct_below_target"), "\(flags)")
+        let deviations = target["deviations"] as? [[String: Any]] ?? []
+        let midDev = deviations.first { ($0["metric"] as? String) == "mid_share_pct" }
+        XCTAssertEqual(midDev?["direction"] as? String, "above")
+        XCTAssertTrue((midDev?["text"] as? String ?? "").hasPrefix("mid +"), "\(midDev ?? [:])")
+        XCTAssertTrue((midDev?["text"] as? String ?? "").contains("above rnb target"))
+        let summary = out["summary"] as? String ?? ""
+        XCTAssertTrue(summary.contains("target(rnb):"), summary)
+        // Unknown genre is ignored (no target_comparison) by the analyzer itself.
+        let unknown = MixAnalyzer.analyze(left: l, right: r, durationMs: 1000, targetGenre: "polka")
+        XCTAssertNil(unknown["target_comparison"])
+    }
+
+    func testCompareToTargetWithinRangesReportsMatched() {
+        let (l, r) = sineSamples(frames: 48000, frequency: 1000, ampL: 0.5, ampR: 0.5)
+        var analysis = MixAnalyzer.analyze(left: l, right: r, durationMs: 1000)
+        analysis["tone_balance"] = [
+            "low_share_pct": 26.0, "low_mid_share_pct": 15.0, "mid_share_pct": 28.0,
+            "high_share_pct": 18.0, "air_share_pct": 13.0, "tilt_db": 10.0 * log10(31.0 / 26.0)
+        ] as [String: Any]
+        analysis["loudness"] = ["integrated_lufs": -13.0]
+        analysis["levels"] = ["crest_factor_db": 10.0]
+        let pop = MixAnalyzer.resolveTargetProfile("pop")!
+        let target = MixAnalyzer.compareToTarget(analysis: analysis, profile: pop)
+        XCTAssertEqual(target["matched"] as? Bool, true)
+        XCTAssertEqual(target["deviation_count"] as? Int, 0)
+        XCTAssertTrue((target["flags"] as? [String] ?? []).isEmpty)
+        XCTAssertTrue((target["summary"] as? String ?? "").contains("all measured metrics within target ranges"))
+    }
 }

@@ -37,7 +37,7 @@ mcp_bin = sys.argv[2]
 with open(endpoint_path) as f:
     ep = json.load(f)
 base = "http://%s:%d" % (ep["host"], ep["port"])
-check(ep.get("version") == "0.8", "endpoint.json version 0.8")
+check(ep.get("version") == "0.9", "endpoint.json version 0.9")
 check(len(ep.get("token", "")) >= 40, "endpoint.json carries a per-install token")
 check(ep.get("consentKey") is not None, "endpoint.json has test-mode consent key")
 
@@ -142,7 +142,7 @@ check(tool_names == expected_tools, "tools/list has 10 tools: %s" % tool_names)
 
 # get_capabilities
 res, capm = tool("get_capabilities")
-check(res.get("isError") is False and capm.get("version") == "0.8", "get_capabilities ok, version 0.8")
+check(res.get("isError") is False and capm.get("version") == "0.9", "get_capabilities ok, version 0.9")
 check(capm.get("state") == "capturing", "get_capabilities state capturing")
 check(capm["audio"]["policy"] == "approval_required" and capm["audio"]["max_duration_ms"] == 8000,
       "audio policy approval_required, max 8000 ms")
@@ -152,6 +152,12 @@ check(capm.get("analysis", {}).get("supported") is True and capm["analysis"].get
       "analysis capabilities: analyze_range supported, no approval")
 check(len(capm["analysis"].get("bands", [])) == 8 and capm["analysis"].get("loudness_standard") == "ITU-R BS.1770-4",
       "analysis capabilities: 8 bands, BS.1770-4 loudness")
+check(capm["analysis"].get("target_genre_arg") == "target_genre" and len(capm["analysis"].get("target_genres", [])) == 7
+      and "rnb" in capm["analysis"]["target_genres"] and "target_comparison" in capm["analysis"].get("metrics", []),
+      "analysis capabilities: 7 genre targets + target_comparison metric")
+check(len(capm["analysis"].get("target_profiles", [])) == 7 and capm["analysis"]["target_profiles"][0].get("id") == "pop"
+      and "shares_pct" in capm["analysis"]["target_profiles"][0],
+      "analysis capabilities: target_profiles list (pop first, shares_pct)")
 sa = capm["session_adapter"]
 check(sa["daw_session_supported"] is True and sa["daw"] == "reaper" and sa["active_adapter"] == "reaper",
       "DAW session adapter connected: reaper (.rpp project)")
@@ -273,8 +279,8 @@ check(range_id.startswith("r") and pass_id.startswith("p"), "range_id %s / pass_
 # analyze_range (v0.6 mix diagnostics — no approval needed)
 res, an = tool("analyze_range", {"session_id": sid, "range_id": range_id})
 check(res.get("isError") is False, "analyze_range ok")
-check(an.get("version") == "0.8" and an.get("range_id") == range_id and an.get("requires_approval") is False,
-      "analyze_range version 0.8 / range_id / requires_approval false")
+check(an.get("version") == "0.9" and an.get("range_id") == range_id and an.get("requires_approval") is False,
+      "analyze_range version 0.9 / range_id / requires_approval false")
 al = an["levels"]
 check(abs(al["peak_dbfs"]["L"] - 0.0) <= 0.2 and abs(al["peak_dbfs"]["R"] - (-6.02)) <= 0.2,
       "analyze levels peak L %.2f / R %.2f dBFS" % (al["peak_dbfs"]["L"], al["peak_dbfs"]["R"]))
@@ -306,12 +312,32 @@ check(isinstance(an.get("summary"), str) and "LUFS" in an["summary"], "analyze s
 res, an_bad = tool("analyze_range", {"session_id": sid})
 check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "BAD_REQUEST",
       "analyze_range missing range_id -> BAD_REQUEST")
+check("target_comparison" not in an, "analyze_range without target_genre has no target_comparison")
+
+# v0.9: target_genre → reference-free genre target comparison (alias R&B → rnb)
+res, tan = tool("analyze_range", {"session_id": sid, "range_id": range_id, "target_genre": "R&B"})
+check(res.get("isError") is False, "analyze_range target_genre ok")
+tt = tan.get("target_comparison", {})
+check(tt.get("genre") == "rnb" and tt.get("matched") is False and tt.get("deviation_count", 0) > 0,
+      "target_comparison rnb: genre/matched/deviation_count %s" % tt.get("deviation_count"))
+tm = tt.get("metrics", {})
+check(tm.get("mid_share_pct", {}).get("status") == "above" and tm.get("low_share_pct", {}).get("status") == "below",
+      "target_comparison metrics: mid above / low below")
+mid_dev = [d for d in tt.get("deviations", []) if d.get("metric") == "mid_share_pct"]
+check(len(mid_dev) == 1 and mid_dev[0].get("direction") == "above" and mid_dev[0].get("text", "").startswith("mid +")
+      and "above rnb target" in mid_dev[0].get("text", ""),
+      "target deviation text: %s" % (mid_dev[0].get("text") if mid_dev else None))
+check("mid_share_pct_above_target" in tt.get("flags", []) and "target(rnb):" in tan.get("summary", ""),
+      "target_comparison flags + summary")
+res, tan_bad = tool("analyze_range", {"session_id": sid, "range_id": range_id, "target_genre": "polka"})
+check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "BAD_REQUEST",
+      "analyze_range unknown target_genre -> BAD_REQUEST")
 
 # compare_ranges (v0.7 A/B comparison — same range as A and B => zero delta, no approval)
 res, cmp = tool("compare_ranges", {"session_id": sid, "range_id_a": range_id, "range_id_b": range_id})
 check(res.get("isError") is False, "compare_ranges ok")
-check(cmp.get("version") == "0.8" and cmp.get("requires_approval") is False and cmp.get("range_a", {}).get("range_id") == range_id,
-      "compare_ranges version 0.8 / requires_approval false / range_a")
+check(cmp.get("version") == "0.9" and cmp.get("requires_approval") is False and cmp.get("range_a", {}).get("range_id") == range_id,
+      "compare_ranges version 0.9 / requires_approval false / range_a")
 check(cmp.get("range_b", {}).get("range_id") == range_id, "compare_ranges range_b echoed")
 cl = cmp.get("loudness", {}).get("integrated_lufs", {})
 check(abs(cl.get("a", 0) - (-2.04)) <= 0.3 and abs(cl.get("delta", 9)) <= 0.01,

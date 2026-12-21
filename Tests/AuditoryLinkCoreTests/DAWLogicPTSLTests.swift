@@ -445,7 +445,7 @@ final class LogicMediaV05Tests: XCTestCase {
 
 // MARK: - v0.7 Logic ProjectData context (track names, key signature, mixer strips)
 
-private func logicProjectDataRecord(tag: String, classId: UInt16, payload: [UInt8]) -> [UInt8] {
+private func logicProjectDataRecord(tag: String, classId: UInt16, payload: [UInt8], idx: UInt32 = 0) -> [UInt8] {
     // `tag` is the readable tag (e.g. "MSeq"); the file stores its 4 bytes reversed.
     var rec = [UInt8](repeating: 0, count: 0x24)
     let tagBytes = Array(tag.utf8.reversed())
@@ -453,6 +453,10 @@ private func logicProjectDataRecord(tag: String, classId: UInt16, payload: [UInt
     rec[4] = 1
     rec[6] = UInt8(classId & 0xFF)
     rec[7] = UInt8((classId >> 8) & 0xFF)
+    rec[8] = UInt8(idx & 0xFF)
+    rec[9] = UInt8((idx >> 8) & 0xFF)
+    rec[10] = UInt8((idx >> 16) & 0xFF)
+    rec[11] = UInt8((idx >> 24) & 0xFF)
     let n = UInt32(payload.count)
     rec[0x1C] = UInt8(n & 0xFF)
     rec[0x1D] = UInt8((n >> 8) & 0xFF)
@@ -698,5 +702,175 @@ final class LogicProjectDataMarkerTests: XCTestCase {
         XCTAssertEqual(markersJSON[1]["name"] as? String, "Chorus")
         XCTAssertNotNil(markersJSON[1]["position_seconds"] as? Double)
         XCTAssertNotNil(json["tempo_map"] as? [[String: Any]])
+    }
+}
+
+// MARK: - v0.9 Logic time-signature changes + per-track note activity (ProjectData qSvE classId 1 / 0x17)
+
+private func logicTimeSignatureSequencePayload(first: (numerator: Int, denomExp: Int), changes: [(tick: Int, numerator: Int, denomExp: Int)]) -> [UInt8] {
+    var header = [UInt8](repeating: 0, count: 80)
+    header[0] = 0x30
+    header[0x0B] = UInt8(first.denomExp)
+    header[0x0C] = UInt8(first.numerator)
+    header[0x0F] = changes.isEmpty ? 0x80 : 0x00
+    header[0x10] = 0x30
+    header[0x20] = 0x88
+    let origin = UInt32(38400)
+    header[0x1C] = UInt8(origin & 0xFF); header[0x1D] = UInt8((origin >> 8) & 0xFF)
+    header[0x1E] = UInt8((origin >> 16) & 0xFF); header[0x1F] = UInt8((origin >> 24) & 0xFF)
+    var body = header
+    for (i, ch) in changes.enumerated() {
+        var rec = [UInt8](repeating: 0, count: 48)
+        rec[0] = 0x30
+        rec[0x0B] = UInt8(ch.denomExp)
+        rec[0x0C] = UInt8(ch.numerator)
+        rec[0x0F] = i == changes.count - 1 ? 0x80 : 0x00
+        rec[0x10] = 0x30
+        rec[0x20] = 0x88
+        let pos = UInt32(38400 + ch.tick)
+        rec[0x04] = UInt8(pos & 0xFF); rec[0x05] = UInt8((pos >> 8) & 0xFF)
+        rec[0x06] = UInt8((pos >> 16) & 0xFF); rec[0x07] = UInt8((pos >> 24) & 0xFF)
+        rec[0x1C] = UInt8(pos & 0xFF); rec[0x1D] = UInt8((pos >> 8) & 0xFF)
+        rec[0x1E] = UInt8((pos >> 16) & 0xFF); rec[0x1F] = UInt8((pos >> 24) & 0xFF)
+        body.append(contentsOf: rec)
+    }
+    body.append(contentsOf: logicSequenceTail())
+    return body
+}
+
+private func logicNoteEvent(tick: Int, pitch: Int, velocity: Int = 90, length: Int = 960) -> [UInt8] {
+    var ev = [UInt8](repeating: 0, count: 32)
+    ev[0] = 0x91
+    let pos = UInt32(38400 + tick)
+    ev[4] = UInt8(pos & 0xFF); ev[5] = UInt8((pos >> 8) & 0xFF)
+    ev[6] = UInt8((pos >> 16) & 0xFF); ev[7] = UInt8((pos >> 24) & 0xFF)
+    ev[0x0B] = UInt8(velocity)
+    ev[0x0C] = UInt8(pitch)
+    ev[0x17] = 0x89
+    let len = UInt32(length)
+    ev[0x1C] = UInt8(len & 0xFF); ev[0x1D] = UInt8((len >> 8) & 0xFF)
+    ev[0x1E] = UInt8((len >> 16) & 0xFF); ev[0x1F] = UInt8((len >> 24) & 0xFF)
+    return ev
+}
+
+private func logicNoteSequencePayload(_ events: [[UInt8]]) -> [UInt8] {
+    var body: [UInt8] = []
+    for e in events { body.append(contentsOf: e) }
+    body.append(contentsOf: logicSequenceTail())
+    return body
+}
+
+final class LogicProjectDataStructureV09Tests: XCTestCase {
+    func testParserExtractsTimeSignatureHeaderAndChanges() {
+        let data = logicProjectDataFile([
+            logicProjectDataRecord(tag: "gnoS", classId: 0, payload: [0]),
+            logicProjectDataRecord(tag: "EvSq", classId: 0x01, payload: logicTimeSignatureSequencePayload(first: (4, 2), changes: [
+                (tick: 3840, numerator: 3, denomExp: 2),
+                (tick: 7680, numerator: 6, denomExp: 3)
+            ])),
+        ])
+        let summary = LogicProjectDataParser.parse(data: data)
+        XCTAssertEqual(summary?.timeSignatures.map { $0.tick }, [0, 3840, 7680])
+        XCTAssertEqual(summary?.timeSignatures.map { $0.numerator }, [4, 3, 6])
+        XCTAssertEqual(summary?.timeSignatures.map { $0.denominator }, [4, 4, 8])
+        XCTAssertEqual(summary?.timeSignatureFormatUnexpected, false)
+        XCTAssertEqual(summary?.formatValid, true)
+    }
+
+    func testParserFlagsUnexpectedTimeSignatureLayout() {
+        var payload = logicTimeSignatureSequencePayload(first: (4, 2), changes: [])
+        payload.removeLast(20)
+        let data = logicProjectDataFile([
+            logicProjectDataRecord(tag: "EvSq", classId: 0x01, payload: payload),
+        ])
+        let summary = LogicProjectDataParser.parse(data: data)
+        XCTAssertEqual(summary?.timeSignatureFormatUnexpected, true)
+        XCTAssertTrue(summary?.timeSignatures.isEmpty ?? false)
+    }
+
+    func testParserExtractsNoteSequencesAndPairsByIndex() {
+        let data = logicProjectDataFile([
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Smoked organ"), idx: 1024),
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "*오토 메이션"), idx: 2048),
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Celesta"), idx: 3072),
+            logicProjectDataRecord(tag: "EvSq", classId: 0x17, payload: logicNoteSequencePayload([
+                logicNoteEvent(tick: 960, pitch: 60), logicNoteEvent(tick: 0, pitch: 62), logicNoteEvent(tick: 15360, pitch: 64)
+            ]), idx: 1024),
+            // Non-note 0x17 sequence (velocity 0 fails note validation) is ignored without failing the parse.
+            logicProjectDataRecord(tag: "EvSq", classId: 0x17, payload: logicNoteSequencePayload([
+                logicNoteEvent(tick: 0, pitch: 60, velocity: 0)
+            ]), idx: 2048),
+            logicProjectDataRecord(tag: "EvSq", classId: 0x17, payload: logicNoteSequencePayload([
+                logicNoteEvent(tick: 15360, pitch: 72), logicNoteEvent(tick: 15361, pitch: 74)
+            ]), idx: 3072),
+        ])
+        let summary = LogicProjectDataParser.parse(data: data)
+        XCTAssertEqual(summary?.trackNames, ["Smoked organ", "Celesta"])
+        XCTAssertEqual(summary?.trackSequences.map { $0.idx }, [1024, 3072])
+        XCTAssertEqual(summary?.noteSequences.count, 2)
+        XCTAssertEqual(summary?.noteSequences.first { $0.idx == 1024 }?.noteCount, 3)
+        XCTAssertEqual(summary?.noteSequences.first { $0.idx == 1024 }?.noteTicks, [0, 960, 15360])
+        XCTAssertEqual(summary?.noteSequences.first { $0.idx == 3072 }?.noteCount, 2)
+        XCTAssertNil(summary?.noteSequences.first { $0.idx == 2048 })
+    }
+
+    func testLogicParserBuildsTimeSignatureChangesTrackActivityAndMarkerSections() throws {
+        let bundle = makeLogicFixture(trackNames: nil) // BPM 110, MetaData 3/4
+        let alt = bundle.appendingPathComponent("Alternatives/000")
+        let data = logicProjectDataFile([
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Smoked organ"), idx: 1024),
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Celesta"), idx: 3072),
+            logicProjectDataRecord(tag: "EvSq", classId: 0x01, payload: logicTimeSignatureSequencePayload(first: (4, 2), changes: [
+                (tick: 3840, numerator: 3, denomExp: 2)
+            ])),
+            logicProjectDataRecord(tag: "EvSq", classId: 0x16, payload: logicMarkerSequencePayload([
+                logicMarkerEvent(tick: 0, link: 4),
+                logicMarkerEvent(tick: 15360, link: 8)
+            ])),
+            logicProjectDataRecord(tag: "EvSq", classId: 0x17, payload: logicNoteSequencePayload([
+                logicNoteEvent(tick: 0, pitch: 60), logicNoteEvent(tick: 960, pitch: 62), logicNoteEvent(tick: 15360, pitch: 64)
+            ]), idx: 1024),
+            logicProjectDataRecord(tag: "EvSq", classId: 0x17, payload: logicNoteSequencePayload([
+                logicNoteEvent(tick: 15360, pitch: 72), logicNoteEvent(tick: 15361, pitch: 74)
+            ]), idx: 3072),
+            logicTxSqRecord(link: 4, rtf: logicMarkerRTF("Intro")),
+            logicTxSqRecord(link: 8, rtf: logicMarkerRTF("Chorus")),
+        ])
+        try data.write(to: alt.appendingPathComponent("ProjectData"))
+        let session = try LogicProjectParser.parse(bundleURL: bundle)
+        XCTAssertEqual(session.timeSignatureChanges.count, 1)
+        XCTAssertEqual(session.timeSignatureChanges[0].beat, 4.0, accuracy: 0.0001)
+        XCTAssertEqual(session.timeSignatureChanges[0].numerator, 3)
+        XCTAssertEqual(session.timeSignatureChanges[0].denominator, 4)
+        XCTAssertEqual(session.timeSignatureChanges[0].timeSeconds ?? -1, 2.1818, accuracy: 0.01)
+        XCTAssertEqual(session.trackActivity?.count, 2)
+        let organ = session.trackActivity?.first { $0.trackName == "Smoked organ" }
+        XCTAssertEqual(organ?.noteCount, 3)
+        XCTAssertEqual(organ?.firstNoteBeat ?? -1, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(organ?.lastNoteBeat ?? -1, 16.0, accuracy: 0.0001)
+        let celesta = session.trackActivity?.first { $0.trackName == "Celesta" }
+        XCTAssertEqual(celesta?.noteCount, 2)
+        XCTAssertEqual(celesta?.firstNoteBeat ?? -1, 16.0, accuracy: 0.0001)
+        XCTAssertEqual(session.markerSectionActivity?.count, 2)
+        let intro = session.markerSectionActivity?[0]
+        XCTAssertEqual(intro?.markerName, "Intro")
+        XCTAssertEqual(intro?.activeTracks.count, 1)
+        XCTAssertEqual(intro?.activeTracks.first?.trackName, "Smoked organ")
+        XCTAssertEqual(intro?.activeTracks.first?.noteCount, 2)
+        let chorus = session.markerSectionActivity?[1]
+        XCTAssertEqual(chorus?.markerName, "Chorus")
+        XCTAssertEqual(chorus?.activeTracks.count, 2)
+        XCTAssertEqual(chorus?.activeTracks.first { $0.trackName == "Celesta" }?.noteCount, 2)
+        XCTAssertEqual(chorus?.activeTracks.first { $0.trackName == "Smoked organ" }?.noteCount, 1)
+        let json = session.dawJSONObject(detail: "summary", trackFilter: nil)
+        XCTAssertEqual((json["time_signature_changes"] as? [[String: Any]])?.count, 1)
+        XCTAssertEqual((json["time_signature_changes"] as? [[String: Any]])?.first?["numerator"] as? Int, 3)
+        let activity = json["track_activity"] as? [String: Any] ?? [:]
+        XCTAssertEqual((activity["tracks"] as? [[String: Any]])?.count, 2)
+        let sections = activity["marker_sections"] as? [[String: Any]] ?? []
+        XCTAssertEqual(sections.count, 2)
+        XCTAssertEqual(sections[1]["marker_name"] as? String, "Chorus")
+        XCTAssertEqual((sections[1]["active_tracks"] as? [[String: Any]])?.count, 2)
+        XCTAssertNotNil(activity["basis"] as? String)
     }
 }

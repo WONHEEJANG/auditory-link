@@ -359,10 +359,14 @@ public final class AuditoryLinkServer {
                 "tool": "analyze_range",
                 "requires_approval": false,
                 "requires_range": true,
-                "metrics": ["levels", "dynamics", "stereo", "loudness", "spectrum", "tone_balance", "flags"],
+                "metrics": ["levels", "dynamics", "stereo", "loudness", "spectrum", "tone_balance", "target_comparison", "flags"],
                 "loudness_standard": "ITU-R BS.1770-4",
                 "fft_size": MixAnalyzer.fftSize,
-                "bands": MixAnalyzer.bands.map { ["id": $0.id, "hz_low": $0.hzLow, "hz_high": $0.hzHigh] as [String: Any] }
+                "bands": MixAnalyzer.bands.map { ["id": $0.id, "hz_low": $0.hzLow, "hz_high": $0.hzHigh] as [String: Any] },
+                "target_genre_arg": "target_genre",
+                "target_genres": MixAnalyzer.targetProfileIds,
+                "target_profiles": MixAnalyzer.targetProfilesJSON(),
+                "target_profile_basis": MixAnalyzer.targetProfileBasis
             ] as [String: Any],
             "comparison": [
                 "supported": true,
@@ -421,7 +425,7 @@ public final class AuditoryLinkServer {
             obj["track_count"] = filtered.count
             obj["daw_track_count"] = session.tracks.count
             obj["daw"] = session.dawJSONObject(detail: detail, trackFilter: trackFilter)
-            obj["notes"] = "DAW 어댑터(\(session.adapterId)) 연결됨 — 트랙 이름·플러그인·라우팅·클립·MIDI 노트는 로컬 프로젝트 데이터에서 읽습니다. 플러그인/센드/클립 전체는 detail=\"full\", 트랙별 플러그인 파라미터·오토메이션 포인트는 get_track_detail, MIDI 노트는 get_midi_notes를 사용하세요."
+            obj["notes"] = "DAW 어댑터(\(session.adapterId)) 연결됨 — 트랙 이름·플러그인·라우팅·클립·MIDI 노트는 로컬 프로젝트 데이터에서 읽습니다. 플러그인/센드/클립 전체는 detail=\"full\", 트랙별 플러그인 파라미터·오토메이션 포인트는 get_track_detail, MIDI 노트는 get_midi_notes를 사용하세요. Logic 어댑터는 daw.markers·tempo_map·time_signature_changes·track_activity(트랙별 노트 활동·마커 구간별 활성 트랙)를 함께 제공합니다."
         } else {
             let tracks = DAWSupport.currentTracks()
             let trackObjects: [[String: Any]] = tracks.map { t in
@@ -795,6 +799,16 @@ public final class AuditoryLinkServer {
         guard let rangeId = body["range_id"] as? String, !rangeId.isEmpty else {
             throw ALError(.badRequest, "range_id가 필요합니다. 먼저 measure_range를 호출하세요.")
         }
+        var targetProfile: MixAnalyzer.GenreTargetProfile? = nil
+        if let rawGenre = body["target_genre"], !(rawGenre is NSNull) {
+            guard let genre = rawGenre as? String, !genre.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ALError(.badRequest, "target_genre는 비어 있지 않은 문자열이어야 합니다.", details: ["supported_genres": MixAnalyzer.targetProfileIds])
+            }
+            guard let profile = MixAnalyzer.resolveTargetProfile(genre) else {
+                throw ALError(.badRequest, "지원하지 않는 target_genre입니다: \(genre)", details: ["target_genre": genre, "supported_genres": MixAnalyzer.targetProfileIds])
+            }
+            targetProfile = profile
+        }
         let record: RangeRecord
         do {
             record = try engine.validateRange(sessionId: sessionId, rangeId: rangeId, recipient: recipient)
@@ -805,7 +819,7 @@ public final class AuditoryLinkServer {
         guard let data = engine.readRange(record: record) else {
             throw ALError(.staleRange, "구간 오디오가 더 이상 버퍼에 없습니다. 새로 측정하세요.", details: ["reason": "range_unavailable"])
         }
-        let analysis = MixAnalyzer.analyze(left: data.left, right: data.right, sampleRate: ALSampleRate, durationMs: record.durationMs)
+        let analysis = MixAnalyzer.analyze(left: data.left, right: data.right, sampleRate: ALSampleRate, durationMs: record.durationMs, targetGenre: targetProfile?.id)
         audit.log(event: "request", tool: "analyze_range", recipient: recipient, requestId: requestId, durationMs: record.durationMs, result: "ok")
         var obj: [String: Any] = [
             "version": ALVersion,
