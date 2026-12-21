@@ -38,7 +38,7 @@
 - [x] 테스트: 신규 XCTest 14개(`V013Tests.swift`) → 총 220개(CI 실측), `scripts/ci_driver.py` v0.13 E2E, 버전 0.13/0.13.0/0.13.0.
 - [x] 문서: README v0.13, PRD §19, AGENTS, VERIFICATION §14, DONE/PROGRESS.
 - [x] PR #9 CI(macos-15) run 50859432402 attempt 2(`82dad56`) success — Build·XCTest 220/220(94.7 s)·app 0.13.0·E2E `SELFTEST OK`·벤치 p50 4.98/p95 8.77 ms·아티팩트 2,316,342 B → `main` 머지.
-- [ ] `main` CI success 확인.
+- [x] `main` CI run 50861407499(`03a2fb1` PR #9 merge) **success** — XCTest 220/220 · E2E `SELFTEST OK` · app 0.13.0 · 벤치 p50 3.76 / p95 5.08 ms.
 - [ ] 맥북 실기 검증(v0.12 + v0.13 함께, 잠금 해제 후): `live_v012.py`·v0.13 실기 시나리오(히스토리 스냅샷 2회·섹션 보정·리포트), 스크린샷, `v0.13.0` 태그·Release.
 
 범위 밖·미실측:
