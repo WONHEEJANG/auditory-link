@@ -1,16 +1,16 @@
-# DONE — Auditory Link v0.5 (5차)
+# DONE — Auditory Link v0.6 (6차 — 실기검증 완료 + 유저 중심 개선 1차)
 
-- [x] REAPER 템포 맵: `<TEMPOENVEX>` `PT` 포인트 → `DAWTempoMap`(구간별 일정 템포, 초→박 적분·역함수), CURSOR/SELECTION/LOOP/MARKER·리전/오토메이션/ITEM 시작·길이/Web Remote playhead·마커에 적용, `daw.tempo_map` 노출(맵 없으면 null, 회귀 0), 비정상 포인트 정리 테스트
-- [x] Ableton `.als`: `SampleRef/DefaultSampleRate` → `sample_rate_hz`(없으면 null + warning, 혼재 시 첫 값 + warning), 트랙 `frozen`·`track_delay_raw`·`track_delay_is_sample_based`, 오디오 클립 `warp_mode`·`pitch_semitones`·`sample_rate_hz`, 파라미터 `normalized`(MidiControllerRange), MainTrack Tempo/TimeSignature/Volume/Pan `AutomationTarget` 전역 맵(트랙 오토메이션 레인 이름 해석)
-- [x] Logic `.logicx`: `LogicMediaScanner`(`Media/` 전체 + 번들 내 `.mid/.midi/.smf`, 심링크 제외·경로 가드·500개 상한·5MB 상한), `SMFFileParser`(포맷/PPQ/SMPTE/트랙·노트 수/피치 범위/채널/템포/박자표/노트 구간 초), 손상 SMF skip + warning, `daw.media`·`daw.bundled_midi` JSON, 어댑터 diagnostics·data_capabilities 갱신
-- [x] 메뉴막대 수신처 관리: `RecipientRegistry.source`·`environmentOverridden`·`encodedJSON()`·`save()`(0600 원자적), 서버 `recipients` 잠금 보호 + `updateRecipients(_:)`, 팝오버 "수신처" 섹션(출처·오류 강조·require 토글·별칭 추가/삭제·env 우선 안내), `capabilities.client.source/environment_overridden`
-- [x] 버전·문서: `ALVersion "0.5"`, MCP `0.5.0`, 앱 `0.5.0`, `make-app.sh` VERSION 0.5.0(0.3.0 호환 복사 유지), PRD §12, README v0.5, VERIFICATION §6, MCP_SETUP, AGENTS, DONE/PROGRESS
-- [x] 신규 XCTest 24개(REAPER 템포 맵 5 + DAWTempoMap 3 + Ableton 6 + Logic 미디어/SMF 7(내부 단위 검증 포함) + RecipientRegistry 3)
-- [x] CI(macos-15) run 50699499815 **success** (PR #2 `84b871d`, 130 tests 0 failures, E2E PASSED, bench p50 3.64 / p95 4.28 / p99 5.0 / max 5.83 ms)
-- [ ] main 머지 후 main CI green 확인(머지 직후 확인)
+- [x] **맥북 실기 검증(v0.4/v0.5) 완료** — CRD 원격(잠금 해제→PIN)으로 MacBook Air(macOS 27.2.1)에서 `edefac3` 빌드·실행. Core Audio 캡처(`capturing`, 48 kHz, 리샘플 없음) · `measure_range` 이론값 일치(peak [0.0, −6.02], RMS [−3.0, −9.0]) · `get_spectrogram` PNG 1024×256(13,298 B) · 승인 창 표시 → 「한 번 허용」 클릭 → `get_audio` 200 OK WAV 192,044 B·48,000 frames·`sha256_match:true` · Logic 어댑터 `Quickstart.logicx`(120 BPM·27트랙) 및 실사용 `Nacre.logicx`(Logic Pro 13.0.1·76 BPM·4/4·48 kHz·8트랙) 파싱. 증적: `handoffs/🎧-오디토리링크-실기검증-유저중심-개선-1차/evidence/01~10-*.png`
+- [x] **v0.5.0 릴리스** — 태그 `v0.5.0`→`edefac3`, 자산 `AuditoryLink-0.5.0-macOS.zip` 1,505,574 B `sha256 b99ce06d…f1ae06`, 릴리스 노트에 실기 결과 포함
+- [x] **v0.6 유저 중심 개선 ① 믹스 진단 `analyze_range`** (MCP 툴 9개, HTTP `POST /v1/analyze`, `get_capabilities.analysis`): `levels`(peak/rms dBFS·crest·headroom·clipped_samples·dc_offset), `dynamics`(250 ms 창), `stereo`(phase_correlation·mono_sum_loss_db·stereo_balance_db·side_mid_ratio_db), `loudness`(ITU-R BS.1770-4 K-weighting·400 ms 75 %·−70/−10 LU 게이팅: integrated/momentary max), `spectrum`(Hann 2048 FFT·8밴드 energy_dbfs/share_pct·centroid_hz·dominant_band), `flags`·`warnings`·`summary`·`method`. 승인 불요(파생 측정)·`measure_only`에서도 허용·감사 로그 메타만. `Sources/AuditoryLinkCore/MixAnalyzer.swift`
+- [x] **v0.6 유저 중심 개선 ② 온보딩 — 메뉴막대 "MCP 연결" 섹션**: Claude Desktop / Codex / 기타 JSON 설정 스니펫 원클릭 복사(`MCPConfigSnippets` + `MenuBarView`, 접근성 id 3개), 설정 파일 경로 안내
+- [x] 버전·문서: `ALVersion "0.6"`, MCP `0.6.0`, 앱 `0.6.0`, `make-app.sh 0.6.0`, PRD §13, VERIFICATION §6.1·§7, README v0.6, MCP_SETUP, AGENTS, DONE/PROGRESS
+- [x] 신규 XCTest: `MixAnalyzerTests` 10 + `ServerTests.testAnalyzeRangeEndpointValidationAndPayload` 1 + `MCPConfigSnippetsTests` 3 (전체 **144개**), 기존 테스트 버전/툴 수 기대값 갱신
+- [x] CI(macos-15): PR #3 run 50764535044(`326fe68`) **success** — 141개 0 실패, E2E `analyze_range` 값 검증 포함 SELFTEST OK, 벤치 p50 4.06/p95 7.57 ms. 온보딩 커밋(`5332f6a`) CI 결과는 최종 보고·릴리스에 기록
+- [x] v0.6.0 릴리스 (main 머지 후 태그·자산·노트)
 
 범위 밖/한계:
-- 실제 REAPER/Ableton/Logic/Pro Tools 세션 라이브 검증(맥북 잠금으로 v0.4 실기 검증도 대기)
-- Logic 바이너리 `ProjectData` 미파싱(플러그인·믹서·클립·MIDI 노트·오토메이션)
-- Ableton `.als`에는 세트 샘플레이트 필드 없음(SampleRef 값만 사용)
-- `.github/workflows/ci.yml` 아티팩트 이름 0.5.0 변경은 workflows 권한 없음(메인/사용자 몫)
+- 실제 REAPER/Ableton/Pro Tools 세션 라이브 연결 검증(맥에 앱 미설치)
+- Logic `ProjectData` 바이너리(플러그인·믹서·클립·MIDI·오토메이션) 미파싱
+- `~/Music` 직접 지정 시 macOS Media & Apple Music TCC 권한 필요(실기에서 프롬프트 클릭 불가로 /tmp 복사본으로 검증)
+- `.github/workflows/ci.yml` 아티팩트 이름 0.6.0 변경은 workflows 권한 없음(유지)

@@ -14,6 +14,7 @@
   - `loudness`: **ITU-R BS.1770-4** K-weighting·48 kHz 바이쿼드 → 400 ms 블록(75 % 오버랩)·−70 LUFS 절대 게이트·−10 LU 상대 게이트 → `integrated_lufs`·`momentary_max_lufs`
   - `spectrum`: Hann 2048점 FFT → 8밴드(`sub 20–60`, `bass 60–250`, `low_mid 250–500`, `mid 500–2000`, `high_mid 2000–4000`, `presence 4000–6000`, `brilliance 6000–12000`, `air 12000–20000` Hz) `energy_dbfs`·`share_pct` + `centroid_hz`·`dominant_band`
   - `flags`: `clipping_detected`·`low_headroom`·`negative_phase_correlation`·`low_phase_correlation`·`dc_offset`·`stereo_imbalance`·`silent_range`(임계값 조건만, 원인 추정 없음), `warnings`, `summary`, `method`
+- **온보딩 — 메뉴막대 "MCP 연결" 섹션**: Claude Desktop · Codex · 기타 JSON 설정 스니펫을 버튼 한 번으로 클립보드에 복사하고 설정 파일 경로를 안내.
 - HTTP `POST /v1/analyze`, `get_capabilities.analysis` 추가. 프로토콜 `0.6`, MCP 서버 `0.6.0`, 앱 번들 `0.6.0`. 기존 툴·오류 코드·안전 계약 불변.
 - **v0.5 실기 검증 완료**: 맥북(MacBook Air, macOS 27.2.1)에서 Core Audio 캡처 → `measure_range` → `get_spectrogram` → 승인 창 「한 번 허용」→ `get_audio` 200 WAV(192,044 B, `sha256_match:true`)까지 확인, Logic Pro 13.0.1 실사용 프로젝트(`Nacre.logicx`) 파싱 확인. 상세 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) §6.1.
 
@@ -247,13 +248,13 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 - **Live 검증 범위**: 단위·HTTP·MCP 통합 테스트와 합성 WAV 헤드리스 E2E로 CI에서 검증합니다. **v0.5 실기(2026-12-21, MacBook Air macOS 27.2.1, CRD 원격)**: Core Audio 시스템 출력 캡처(`capturing`, 48 kHz, 리샘플 없음) → `measure_range` 이론값 일치(peak [0.0, −6.02] dBFS, RMS [−3.0, −9.0] dBFS) → `get_spectrogram` PNG 1024×256 → 승인 창 표시 → 원격에서 「한 번 허용」 클릭 → `get_audio` 200 OK WAV 192,044 B·48,000 frames·`sha256_match:true` → Logic 어댑터로 실제 `Nacre.logicx`(Logic Pro 13.0.1, 76 BPM·4/4·48 kHz·8트랙) 파싱 확인. REAPER·Ableton·Pro Tools는 맥에 미설치라 라이브 연결 미검증(픽스처·가짜 전송 검증). 상세 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) §6.1.
 - **v0.4 DAW 라이브 검증 없음**: 어댑터는 실제 포맷 픽스처·가짜 브리지로만 검증했고 실제 REAPER/Ableton/Pro Tools 세션에 연결한 실기 검증은 다음 단계입니다(Logic은 v0.5 실기 확인).
 
-## 테스트 · CI (2026-12-21 — v0.4)
+## 테스트 · CI (2026-12-21 — v0.6)
 
-- CI: `.github/workflows/ci.yml`, **macos-15** (macOS 15.8.3 · Swift 6.1.2 · Xcode 16.4). v0.4 코드 검증 run: [Actions run 50695054424](https://github.com/WONHEEJANG/auditory-link/actions/runs/50695054424) (PR #1, 커밋 `1af5dfa`, **success**, 2m 42s) — `swift build` → `swift test`(**105개 0 실패**, 30.85 s) → `scripts/make-app.sh` → `scripts/ci-selftest.sh`(PASSED) → `scripts/bench-selftest.sh`(QA-07) → 아티팩트 업로드(호환 위해 0.3.0 파일명, 위 한계 참조). 결과는 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) §5.2.
-- `swift test` — **105개 XCTest**: 기존 v0.1~v0.3 70개(링 버퍼, QA-03 피크·RMS, WAV·스펙트로그램, pass/60초 폐기/`STALE_RANGE`, 승인 TTL·쿨다운, 감사·0600·fail-closed, 수신처 레지스트리, MCP stdio) + v0.4 35개(`DAWReaperTests` 8, `DAWAbletonTests` 8, `DAWLogicPTSLTests` 9, `DAWIntegrationTests` 10 — 실제 `.rpp`/gzip `.als`/`.logicx` plist 픽스처 파싱 → `DAWSession` → HTTP → MCP JSON-RPC `get_session`/`get_track_detail`/`get_midi_notes`, REAPER Web Remote·AbletonOSC·PTSL 매핑, `DAWManager` 자동 감지·설정).
-- 헤드리스 E2E(`ci-selftest.sh` + `ci_driver.py`): 실제 `AuditoryLink` 바이너리 + 실제 `auditory-link-mcp` stdio가 `scripts/fixtures/selftest_project.rpp`를 파서 읽어 **8개 툴** 전체 흐름 — `get_capabilities`(reaper 연결)·`get_session`(summary/full+track_ids)·`get_track_detail`·`get_midi_notes`(페이징/필터) → `APPROVAL_PENDING` → 허용 → WAV → 재요청 → 거절 `POLICY_DENIED` → 스펙트로그램 PNG → 9000 ms `TOO_LARGE` → `stop_and_clear` 후 `NO_SIGNAL`/`STALE_RANGE`.
-- **QA-07 벤치**(`bench-selftest.sh`): 헤드리스 합성 입력에서 8초 `measure_range` 100회 — CI 실측 **p50 3.19 ms · p95 3.97 ms · p99 4.58 ms · max 4.96 ms** (오류 0, 기준 p95 ≤ 500 ms).
-- 검증 현황표(QA-01~07, v0.4 어댑터 픽스처 검증 표, 실기 기록): [`docs/VERIFICATION.md`](docs/VERIFICATION.md)
+- CI: `.github/workflows/ci.yml`, **macos-15** (macOS 15.8.3 · Swift 6.1.2 · Xcode 16.4). v0.6 온보딩 커밋 검증 run: [Actions run 50765059931](https://github.com/WONHEEJANG/auditory-link/actions/runs/50765059931) — **success**: `swift test` **144개 0 실패** → `scripts/make-app.sh`(0.6.0) → `scripts/ci-selftest.sh`(SELFTEST OK, 9개 툴 + `analyze_range`) → `scripts/bench-selftest.sh`(p50 5.18 / p95 8.04 ms) → 아티팩트 업로드. 직전 run 50764535044(`326fe68`)은 141개 0 실패·벤치 p50 4.06/p95 7.57 ms. v0.5 main run: [50700232569](https://github.com/WONHEEJANG/auditory-link/actions/runs/50700232569)(130개 0 실패, p95 4.28 ms). 상세 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) §6·§7.
+- `swift test` — **144개 XCTest**: v0.1~v0.5 130개 + v0.6 14개 — `MixAnalyzerTests` 10(레벨·크레스트·스테레오·역상·다이나믹스·BS.1770 LUFS 기준점·게이팅·짧은 구간 null·밴드/센트로이드·클리핑/DC/무음 플래그), `ServerTests.testAnalyzeRangeEndpointValidationAndPayload` 1(200 페이로드·감사 메타·400/410·수신처 불일치·measure_only 허용), `MCPConfigSnippetsTests` 3.
+- 헤드리스 E2E(`ci-selftest.sh` + `ci_driver.py`): 실제 `AuditoryLink` 바이너리 + 실제 `auditory-link-mcp` stdio가 `scripts/fixtures/selftest_project.rpp`를 파서 읽어 **9개 툴** 전체 흐름 — `get_capabilities`(reaper 연결·analysis 능력)·`get_session`(summary/full+track_ids)·`get_track_detail`·`get_midi_notes`(페이징/필터) → `measure_range` → **`analyze_range` 값 검증**(peak [0.00, −6.02], overall RMS −5.05, crest 5.05, 상관 1.000, 모노 손실 −0.46, 밸런스 6.02, 사이드/미드 −9.54, LUFS −2.03, centroid 1000.0 Hz, mid share 100.00%, flags, 저장 요약, BAD_REQUEST) → `APPROVAL_PENDING` → 허용 → WAV → 재요청 → 거절 `POLICY_DENIED` → 스펙트로그램 PNG → 9000 ms `TOO_LARGE` → `stop_and_clear` 후 `NO_SIGNAL`/`STALE_RANGE`.
+- **QA-07 벤치**(`bench-selftest.sh`): 헤드리스 합성 입력에서 8초 `measure_range` 100회 — CI 실측 **p50 5.18 ms · p95 8.04 ms** (오류 0, 기준 p95 ≤ 500 ms).
+- 검증 현황표(QA-01~07, 실기 검증 §6.1, v0.6 §7): [`docs/VERIFICATION.md`](docs/VERIFICATION.md)
 
 ```bash
 # 로컬에서 같은 헤드리스 E2E·벤치 실행 (macOS)

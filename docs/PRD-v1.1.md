@@ -268,3 +268,8 @@ v0.5 계약(툴 8개·오류 코드·원음 승인·쿨다운·수신처 fail-cl
 - BS.1770-4 기준점: 997 Hz 0 dBFS 단일 채널 → −3.01 LUFS, 듀얼 모노 → 0.0 LUFS, −20 dB(진폭 0.1) 듀얼 모노 → −20.0 LUFS.
 - 밴드/센트로이드: 40 Hz→sub, 100 Hz→bass, 1 kHz→mid, 8 kHz→brilliance(점유율 >90 %).
 - 무음 → `silent_range`, 모든 수치 null·`clipped_samples:0`; 풀스케일 상수 DC → `clipping_detected`·`low_headroom`·`dc_offset`.
+
+### 13.4 온보딩 — 메뉴막대 MCP 연결 도우미
+- `MCPConfigSnippets`(Core): Claude Desktop용 `mcpServers.auditory-link` JSON, Codex용 `[mcp_servers.auditory-link]` TOML, 기타 클라이언트용 JSON을 현재 번들 경로(`/Applications/AuditoryLink.app/Contents/MacOS/auditory-link-mcp`)로 생성.
+- 메뉴막대 팝오버 "MCP 연결" 섹션: `Claude Desktop` · `Codex` · `기타 JSON` 버튼 → 클립보드 복사 + "복사됨" 표시, 설정 파일 경로(`~/Library/Application Support/Claude/claude_desktop_config.json`, `~/.codex/config.toml`) 안내.
+- `MCPConfigSnippetsTests` 3개(JSON 파싱·명령 경로·수신처 환경변수, TOML 섹션·경로).
