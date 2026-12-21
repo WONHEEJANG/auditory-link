@@ -23,6 +23,7 @@ struct MenuBarView: View {
             }
             Divider().opacity(0.25)
             policyRow
+            recipientsSection
             sourcePicker
             statusDetailRow
             buttons
@@ -110,6 +111,95 @@ struct MenuBarView: View {
             }
             .toggleStyle(.switch)
             .controlSize(.mini)
+        }
+    }
+
+    private var recipientSourceLabel: String {
+        switch app.recipientRegistry.source {
+        case .file: return "recipients.json"
+        case .environment: return "환경 변수 우선"
+        case .none: return "기본값 · 파일 없음"
+        }
+    }
+
+    private var recipientsSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("수신처")
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.5))
+                Spacer()
+                Text(recipientSourceLabel)
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(0.55))
+            }
+            if let err = app.recipientRegistry.configError {
+                Text("recipients.json 손상(\(err)) — 지금은 등록된 수신처만 허용(fail-closed) 중입니다")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(Color(red: 1.0, green: 0.55, blue: 0.45))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Toggle(isOn: Binding(get: { app.recipientRegistry.requireRegistered }, set: { app.setRequireRegistered($0) })) {
+                Text("등록된 수신처만 허용")
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.75))
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .disabled(app.recipientRegistry.environmentOverridden)
+            .accessibilityIdentifier("recipients-require-registered")
+            if app.recipientRegistry.environmentOverridden {
+                Text("환경 변수(AUDITORY_LINK_RECIPIENTS / AUDITORY_LINK_REQUIRE_REGISTERED)가 recipients.json보다 우선합니다.")
+                    .font(.system(size: 10))
+                    .foregroundColor(Color(red: 1.0, green: 0.78, blue: 0.35))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if app.recipientRegistry.source == .none && app.recipientRegistry.registered.isEmpty {
+                Text("recipients.json 없음 · 기본값(모든 별칭 허용)")
+                    .font(.system(size: 10))
+                    .foregroundColor(.white.opacity(0.45))
+            }
+            if !app.recipientRegistry.registered.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(app.recipientRegistry.registered, id: \.self) { alias in
+                            HStack(spacing: 6) {
+                                Text(alias)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(.white.opacity(0.85))
+                                Spacer()
+                                Button(action: { app.removeRecipientAlias(alias) }) {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 11))
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundColor(.white.opacity(0.5))
+                                .disabled(app.recipientRegistry.environmentOverridden)
+                                .accessibilityIdentifier("recipient-remove-\(alias)")
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 56)
+            }
+            HStack(spacing: 6) {
+                TextField("수신처 별칭 추가 (예: claude-desktop)", text: $app.newRecipientAlias)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .font(.system(size: 11))
+                    .disabled(app.recipientRegistry.environmentOverridden)
+                    .onSubmit { app.addRecipientAlias() }
+                    .accessibilityIdentifier("recipient-add-field")
+                Button("추가") { app.addRecipientAlias() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(app.recipientRegistry.environmentOverridden || app.newRecipientAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("recipient-add-button")
+            }
+            if let notice = app.recipientNotice {
+                Text(notice)
+                    .font(.system(size: 10))
+                    .foregroundColor(.white.opacity(0.55))
+            }
         }
     }
 

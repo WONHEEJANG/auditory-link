@@ -1,9 +1,17 @@
-# Auditory Link v0.4
+# Auditory Link v0.5
 
 **한 번 켜면, 기존 AI가 DAW 소리와 세션 데이터를 받는다.** macOS 메뉴 막대 앱이 DAW에서 재생 중인 출력 소리를 최근 30초간 메모리에만 보관해 측정값·스펙트로그램·(매회 승인된) 원음을 로컬 MCP로 전달하고, v0.4부터는 **REAPER·Ableton Live·Logic Pro·Pro Tools(PTSL) 프로젝트의 세션 전체 데이터**(템포·박자표·플레이헤드·선택·루프·마커/로케이터·마스터 버스·전체 트랙·라우팅·플러그인 체인/파라미터·센드·클립·MIDI 노트·오토메이션)를 에이전트에게 읽기 전용으로 제공합니다.
 
-> 상태: **v0.4** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.4 변경점은 아래 [v0.4 변경점](#v04-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §11, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
+> 상태: **v0.5** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.5 변경점은 아래 [v0.5 변경점](#v05-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §12, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
 > 원 PRD: `Auditory Link PRD v1.0` → 변경점은 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md).
+
+## v0.5 변경점 (2026-12-21)
+
+- **REAPER 템포 맵**: `<TEMPOENVEX>` `PT` 포인트로 구간별 템포 맵을 만들어 CURSOR·선택·루프·마커·오토메이션·클립 시작/길이·MIDI 클립 시간 환산을 정확히 한다. 세션 JSON `daw.tempo_map`(`time_seconds, beat, bpm, shape`)을 노출(맵 없으면 `null`, 기존과 동일).
+- **Ableton `.als` 보강**: `SampleRef/DefaultSampleRate`에서 `sample_rate_hz`(없으면 null + warning), 트랙 `frozen`·`track_delay_raw`·`track_delay_is_sample_based`, 오디오 클립 `warp_mode`·`pitch_semitones`·`sample_rate_hz`, 파라미터 `normalized`(MidiControllerRange Min/Max 기준 0..1), MainTrack의 Tempo/TimeSignature/Volume/Pan `AutomationTarget`을 전역 맵에 등록해 트랙 오토메이션 레인 이름 해석.
+- **Logic `.logicx` 내장 미디어/MIDI**: 번들 `Media/` 파일 목록(`daw.media`)과 번들 내 `.mid`/`.midi`/`.smf` 파일의 SMF 요약(`daw.bundled_midi`: 포맷·PPQ/SMPTE·트랙/노트 수·피치 범위·채널·템포·박자표·노트 구간 초). 심링크/상한/손상 파일은 건너뛰고 warning. `ProjectData` 바이너리는 여전히 미파싱.
+- **메뉴막대 수신처 관리**: 수신처 섹션에서 출처(`recipients.json`/환경 변수/기본값) 표시, "등록된 수신처만 허용" 토글, 별칭 추가·삭제(즉시 `recipients.json`에 0600 원자적 저장 → 서버 레지스트리 갱신), `recipients_config_invalid` 오류 강조, 환경 변수 우선 안내.
+- 프로토콜 버전 `0.5`, MCP 서버 `0.5.0`, 앱 번들 `0.5.0`, 아티팩트 `AuditoryLink-0.5.0-macOS`(CI 워크플로 아티팩트 이름은 0.3.0 호환 복사 유지). MCP 툴 8개 이름/스키마와 기존 안전 계약은 그대로다.
 
 ## v0.4 변경점 (2026-12-21)
 
@@ -82,7 +90,7 @@
 ```bash
 swift build                 # 전 타겟 디버그 빌드
 swift test                  # 단위 + HTTP + MCP 통합 테스트 (XCTest)
-bash scripts/make-app.sh    # dist/AuditoryLink.app (+ dist/AuditoryLink-0.4.0-macOS.zip) 생성, ad-hoc 서명
+bash scripts/make-app.sh    # dist/AuditoryLink.app (+ dist/AuditoryLink-0.5.0-macOS.zip) 생성, ad-hoc 서명
 open dist/AuditoryLink.app
 ```
 

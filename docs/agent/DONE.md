@@ -1,27 +1,16 @@
-# DONE — Auditory Link v0.4 (4차)
+# DONE — Auditory Link v0.5 (5차)
 
-- [x] 리치 `DAWSession` 스키마: 세션 전역(DAW/버전·프로젝트명/경로·템포·박자표·샘플레이트·플레이헤드·선택·루프·마커/리전/로케이터·마스터 버스 볼륨/피크/플러그인·트랜스포트) + 트랙(id·index·name·alias·type·muted·soloed·armed·volumeDb·pan·color·inputRouting·outputRouting·부모/폴더 깊이·peakDb·plugins·sends·clips·automation·MIDI 노트 수)
-- [x] MCP 툴 확장(6 → 8): `get_session` `detail:"summary"|"full"`·`track_ids` 필터, `get_track_detail`(플러그인 파라미터·오토메이션 포인트·클립·선택적 MIDI 노트), `get_midi_notes`(`[pitch, velocity, startBeat, durationBeats, channel]`·`clip_id`/`start_beat`/`end_beat` 필터·`offset`/`limit` 페이징), `get_capabilities.session_adapter`에 어댑터 상태·`supported_data`·`detail_tools`
-- [x] REAPER 어댑터: `.rpp` 풀 파서(TEMPO/MARKER/LOOP/MASTER_*/TRACK/VOLPAN/MUTESOLO/REC/FXCHAIN VST3·AU·JS/PARMENV/VOLENV/ITEM WAVE·MIDI `E`/`e` delta tick/AUXRECV→센드/폴더) + Web Remote HTTP(`/_/;TRANSPORT;BEATPOS;NTRACK;TRACK;MARKER;REGION;GET/REPEAT`) 라이브 병합
-- [x] Ableton 어댑터: `.als` gzip 해제 + XML 파서(LiveSet/Tracks/Mixer/DeviceChain Devices/파라미터/MidiClip·AudioClip·세션 클립/Notes KeyTracks/AutomationEnvelopes/Locators/Transport/TimeSelection/Tempo·TimeSignature) + AbletonOSC UDP(OSC 1.0 인코딩·디코딩, 실제 UDP 소켓) 라이브 병합
-- [x] Logic 어댑터: `.logicx` 번들(폴더형 포함) `ProjectInformation.plist`·`MetaData.plist`·`DisplayState.plist` 파싱 + `NSWorkspace` 실행 프로세스·`lsof` 열린 프로젝트 감지
-- [x] Pro Tools PTSL 어댑터: `PTSLCommandMap` 9개 명령/응답 매핑 + 로컬 JSON 브리지 + 미설정/미연결 진단(요구사항·명령 목록·프로세스 감지)
-- [x] 자동 감지 매니저(`DAWManager`): 프로젝트 경로 확장자·헤더 스니핑 / 자동 프로브(REAPER 8080 → AbletonOSC 11000 → Logic → PTSL), env + `daw.json` 설정, `daw.json` 손상 시 `config.error` 기록 후 계속
-- [x] 픽스처 기반 XCTest 35개 추가(전체 105개): `.rpp` 텍스트, gzip `.als`, `.logicx` plist, 가짜 HTTP/OSC/PTSL 전송 계층 → `DAWSession` → HTTP → 실제 `auditory-link-mcp` stdio JSON-RPC `get_session`/`get_track_detail`/`get_midi_notes`
-- [x] 기존 안전 계약 회귀 0건: 승인 없는 원음 0건·30초 TTL·60초 쿨다운·0600 endpoint·수신처 fail-closed·스펙트로그램 PNG·기존 MCP/HTTP 테스트 유지
-- [x] 헤드리스 E2E(`scripts/ci-selftest.sh` + `ci_driver.py`)를 `scripts/fixtures/selftest_project.rpp`와 8개 툴 전체 흐름으로 확장
-- [x] 문서 갱신: `docs/PRD-v1.1.md` §11, `README.md`, `docs/VERIFICATION.md` §5, `docs/MCP_SETUP.md`, `AGENTS.md`, `docs/agent/DONE.md`·`PROGRESS.md`
-- [x] 버전: `ALVersion "0.4"`, MCP `0.4.0`, 앱 번들 `0.4.0` (`scripts/make-app.sh`), 호환 CI 아티팩트 복사
-- [x] CI run 50695054424 **success** (105 tests 0 failures, E2E PASSED, bench p95 3.97 ms) → `docs/VERIFICATION.md` §5.2 반영
-- [x] main 머지·푸시 후 main CI green 확인
+- [x] REAPER 템포 맵: `<TEMPOENVEX>` `PT` 포인트 → `DAWTempoMap`(구간별 일정 템포, 초→박 적분·역함수), CURSOR/SELECTION/LOOP/MARKER·리전/오토메이션/ITEM 시작·길이/Web Remote playhead·마커에 적용, `daw.tempo_map` 노출(맵 없으면 null, 회귀 0), 비정상 포인트 정리 테스트
+- [x] Ableton `.als`: `SampleRef/DefaultSampleRate` → `sample_rate_hz`(없으면 null + warning, 혼재 시 첫 값 + warning), 트랙 `frozen`·`track_delay_raw`·`track_delay_is_sample_based`, 오디오 클립 `warp_mode`·`pitch_semitones`·`sample_rate_hz`, 파라미터 `normalized`(MidiControllerRange), MainTrack Tempo/TimeSignature/Volume/Pan `AutomationTarget` 전역 맵(트랙 오토메이션 레인 이름 해석)
+- [x] Logic `.logicx`: `LogicMediaScanner`(`Media/` 전체 + 번들 내 `.mid/.midi/.smf`, 심링크 제외·경로 가드·500개 상한·5MB 상한), `SMFFileParser`(포맷/PPQ/SMPTE/트랙·노트 수/피치 범위/채널/템포/박자표/노트 구간 초), 손상 SMF skip + warning, `daw.media`·`daw.bundled_midi` JSON, 어댑터 diagnostics·data_capabilities 갱신
+- [x] 메뉴막대 수신처 관리: `RecipientRegistry.source`·`environmentOverridden`·`encodedJSON()`·`save()`(0600 원자적), 서버 `recipients` 잠금 보호 + `updateRecipients(_:)`, 팝오버 "수신처" 섹션(출처·오류 강조·require 토글·별칭 추가/삭제·env 우선 안내), `capabilities.client.source/environment_overridden`
+- [x] 버전·문서: `ALVersion "0.5"`, MCP `0.5.0`, 앱 `0.5.0`, `make-app.sh` VERSION 0.5.0(0.3.0 호환 복사 유지), PRD §12, README v0.5, VERIFICATION §6, MCP_SETUP, AGENTS, DONE/PROGRESS
+- [x] 신규 XCTest 24개(REAPER 템포 맵 5 + DAWTempoMap 3 + Ableton 6 + Logic 미디어/SMF 7(내부 단위 검증 포함) + RecipientRegistry 3)
+- [x] CI(macos-15) run 50699499815 **success** (PR #2 `84b871d`, 130 tests 0 failures, E2E PASSED, bench p50 3.64 / p95 4.28 / p99 5.0 / max 5.83 ms)
+- [ ] main 머지 후 main CI green 확인(머지 직후 확인)
 
-범위 밖:
-- 실제 REAPER/Ableton/Logic/Pro Tools 세션 라이브 실기 검증
-- Logic 바이너리 `ProjectData` 파싱, 실제 PTSL gRPC 런타임
-- `.github/workflows/ci.yml` 아티팩트 이름 0.4.0 변경(GitHub App `workflows` 권한 없음 → 메인 에이전트/사용자 몫)
-
-알려진 한계:
-- Logic `.logicx`는 plist 메타데이터·트랙 이름만(비공개 `ProjectData` 미파싱)
-- Pro Tools는 로컬 JSON 브리지 필요
-- REAPER MIDI는 단일 프로젝트 템포로 박 환산, VST/AU 내부 상태 파라미터 미해석(PARMENV·JS 슬라이더만)
-- Ableton `.als`에는 샘플레이트 없음, AbletonOSC는 별도 Remote Script 필요
+범위 밖/한계:
+- 실제 REAPER/Ableton/Logic/Pro Tools 세션 라이브 검증(맥북 잠금으로 v0.4 실기 검증도 대기)
+- Logic 바이너리 `ProjectData` 미파싱(플러그인·믹서·클립·MIDI 노트·오토메이션)
+- Ableton `.als`에는 세트 샘플레이트 필드 없음(SampleRef 값만 사용)
+- `.github/workflows/ci.yml` 아티팩트 이름 0.5.0 변경은 workflows 권한 없음(메인/사용자 몫)

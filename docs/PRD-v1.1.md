@@ -210,3 +210,32 @@ v0.3 이후, 「에이전트가 DAW의 모든 데이터를 받을 수 있게」 
 - XCTest 픽스처: `.rpp` 텍스트 프로젝트(글로벌·마스터·마커/리전·트랙 4개·FXCHAIN VST3/AU/JS·PARMENV·VOLENV2·ITEM WAVE/MIDI E/e 이벤트·AUXRECV·폴더), gzip `.als` XML 프로젝트(AudioTrack/MidiTrack/GroupTrack/ReturnTrack·Mixer·Sends·Devices(VST3·내장)·MidiClip/KeyTracks/Notes·배열/세션 클립·AutomationEnvelopes·Locators·Transport·TimeSelection·MainTrack Tempo/TimeSignature), `.logicx` 번들(ProjectInformation/MetaData/DisplayState plist), 가짜 REAPER Web Remote HTTP 응답, 가짜 AbletonOSC 응답(실제 OSC 인코딩/디코딩 경유), 가짜 PTSL 전송 계층 — 모두 실제 파싱 → `DAWSession` → HTTP → MCP JSON-RPC `get_session`/`get_track_detail`/`get_midi_notes`까지 테스트한다.
 - 헤드리스 E2E(`scripts/ci-selftest.sh` + `ci_driver.py`): 실제 `AuditoryLink` 바이너리와 `auditory-link-mcp` stdio가 `scripts/fixtures/selftest_project.rpp`를 파서 읽어 8개 툴 전체 흐름(세션·트랙 상세·MIDI 페이징·기존 측정/원음/스펙트로그램)을 통과한다.
 - 실기: 실제 REAPER/Ableton/Logic/Pro Tools 세션과의 라이브 검증은 이번 사이클에서 하지 않았다(합성 픽스처·가짜 전송 계층 검증).
+
+## 12. v0.5 구현 변경점 (2026-12-21 · 5차 사이클)
+
+v0.4 계약(툴 8개 이름/스키마, 오류 코드, 원음 승인·60초 쿨다운·수신처 fail-closed·0600)은 그대로 두고, 어댑터 데이터 정밀도와 메뉴막대 수신처 관리를 보강했다. 버전 `0.5`, MCP `0.5.0`, 앱 `0.5.0`.
+
+### 12.1 REAPER 템포 맵 (`DAWReaper.swift`, `DAWModels.swift`)
+- `<TEMPOENVEX>` 의 `PT <time_sec> <bpm> <shape>` 포인트로 **구간별 일정 템포 맵**(`DAWTempoMap`)을 구성. 루트 `TEMPO`는 기본(첫 세그먼트) BPM. BPM≤0·비유한·정렬되지 않은 포인트는 방어적으로 정리(같은 시각은 나중 값 우선, 0초 포인트가 없으면 기본 BPM으로 보충).
+- seconds→beats는 세그먼트별 적분(Σ Δt × BPM/60), beats→seconds는 그 역함수. 적용 대상: CURSOR/SELECTION/LOOP, MARKER·리전, 오토메이션 포인트(`PARMENV`·`VOLENV*`·`PANENV*` 등), ITEM 시작/길이(초→박), MIDI 노트(박 자체는 틱/PPQ 그대로, 초 환산만 맵 반영), Web Remote 라이브 병합 playhead/마커.
+- 세션 JSON: `daw.tempo_map` 배열(`{time_seconds, beat, bpm, shape}` — 세그먼트 시작점, 첫 항목 0s·0beat·기본 BPM). 맵이 없으면 `null`(기존 단일 템포 동작과 수치 동일 — 회귀 0). `tempo_bpm`은 첫 세그먼트 BPM.
+- `DAWSession.beats(fromSeconds:)`/`seconds(fromBeats:)`가 tempoMap이 2점 이상일 때 맵을 사용.
+
+### 12.2 Ableton `.als` 샘플레이트·추가 필드 (`DAWAbleton.swift`, `DAWModels.swift`)
+- `.als`에는 세트 샘플레이트 필드가 없다. `SampleRef/DefaultSampleRate`(실제 오디오 파일 레이트)가 있으면 첫 값을 `sample_rate_hz`로 노출하고, 없으면 `null` + `warnings` 안내, 여러 값이면 첫 값 사용 + `warnings`에 목록. 추측·기본값 고정 없음.
+- 추가 필드: 트랙 `frozen`(Freeze), `track_delay_raw`·`track_delay_is_sample_based`(TrackDelay), 오디오 클립 `warp_mode`(WarpMode), `pitch_semitones`(PitchCoarse + PitchFine/100), `sample_rate_hz`(SampleRef DefaultSampleRate).
+- 오토메이션/파라미터 매핑: MainTrack의 Tempo/TimeSignature/Volume/Pan `AutomationTarget` Id를 전역 맵에 등록해 트랙의 `AutomationEnvelope`이 `Tempo` 등 읽을 수 있는 이름으로 해석. `MidiControllerRange{Min,Max}`가 있는 파라미터는 `normalized`(0..1) 값을 함께 노출(`DAWPluginParameter.normalizedValue`).
+
+### 12.3 Logic `.logicx` 내장 미디어/MIDI (`DAWLogic.swift`, `DAWModels.swift`)
+- `LogicMediaScanner`: 번들 내 `Media/` 폴더 파일 전체와 번들 어디든의 `.mid`/`.midi`/`.smf` 파일을 열거(상대 경로·이름·kind audio/midi/other·size). 심링크는 따라가지 않고 목록에서 제외, 번들 밖 경로 가드, 목록 상한 500개(`truncated`), MIDI 파일 읽기 상한 5MB.
+- `SMFFileParser`: 표준 MIDI 파일(포맷 0/1/2) 요약 — `format`, `ticks_per_quarter_note`(또는 `smpte_division`), `track_count`, `total_notes`, `duration_seconds`, `tempos`(`tick, seconds, bpm`), `time_signatures`(`tick, seconds, numerator, denominator`), 트랙별 `event_count`·`note_count`·`min_pitch`·`max_pitch`·`channels`·`first_note_seconds`·`last_note_end_seconds`. 러닝 스테이터스·노트온 vel 0 오프·SMPTE 디비전·템포 메타(µs/quarter) 처리, 템포 없으면 120 BPM 가정을 명시.
+- 손상/잘린 SMF·과대 파일은 세션을 실패시키지 않고 해당 파일만 요약에서 제외 + `warnings`에 사유. `.logicx` 번들 아님·Alternatives 없음·MetaData 읽기 실패는 기존처럼 `invalidFormat`/`parse_error` 진단(기대 레이아웃 포함).
+- 세션 JSON: `daw.media`(`count`, `audio_count`, `midi_count`, `other_count`, `truncated`, `files[]`)와 `daw.bundled_midi`(`count`, `total_notes`, `files[]`) — Logic 어댑터에서만. `session_adapter.adapters[logic].diagnostics`에 `media_file_count`·`bundled_midi_count`, `data_capabilities`에 `media`·`bundled_midi` 추가. `ProjectData` 바이너리는 계속 미파싱.
+
+### 12.4 메뉴막대 수신처 관리 (`MenuBarView.swift`, `AppState.swift`, `RecipientRegistry.swift`, `AuditoryLinkServer.swift`)
+- `RecipientRegistry`에 `source`(`default`|`file`|`environment`)·`environmentOverridden`·`encodedJSON()`·`save(home:registered:requireRegistered:)`(정규화·중복 제거, 0600 원자적 쓰기) 추가. `capabilities.client`에 `source`·`environment_overridden` 노출.
+- 서버 `recipients`는 잠금 보호 계산 프로퍼티 + `updateRecipients(_:)`로 런타임 교체 가능.
+- 메뉴막대 팝오버에 "수신처" 섹션: 출처 표시, `recipients.json` 손상 오류 강조, "등록된 수신처만 허용" 토글, 별칭 목록·삭제(✕)·추가(TextField+추가 버튼), env 우선 안내·비활성화, 저장 결과 안내. 편집 즉시 파일 저장 → 서버 레지스트리 갱신.
+
+### 12.5 검증 요약
+- XCTest v0.5 신규: REAPER 템포 맵 5 + `DAWTempoMap`/세션 JSON 3, Ableton 6(v0.5 픽스처 확장), Logic 미디어/SMF 7 + SMF 단위 4(with), RecipientRegistry 3 — 전체 테스트 수와 CI 결과는 `docs/VERIFICATION.md` §6.

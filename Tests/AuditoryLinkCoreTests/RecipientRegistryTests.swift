@@ -121,6 +121,66 @@ final class RecipientRegistryTests: XCTestCase {
         XCTAssertEqual(denied.first?["recipient"] as? String, "stranger")
     }
 
+    // MARK: - v0.5: recipients.json editor support
+
+    func testSaveRoundTripAndPermissions() throws {
+        let home = makeTempHome()
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try RecipientRegistry.save(home: home, registered: ["Claude-Desktop", " codex ", "claude-desktop", "unknown-client"], requireRegistered: true)
+        let url = home.appendingPathComponent("recipients.json")
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        XCTAssertEqual(perms & 0o077, 0, "recipients.json must be 0600")
+        let loaded = RecipientRegistry.load(home: home, environment: [:])
+        XCTAssertEqual(loaded.registered, ["claude-desktop", "codex"])
+        XCTAssertTrue(loaded.requireRegistered)
+        XCTAssertNil(loaded.configError)
+        XCTAssertEqual(loaded.source, .file)
+        XCTAssertEqual(loaded.summaryJSON["source"] as? String, "file")
+        // Saving again replaces the file atomically with the new alias list.
+        try RecipientRegistry.save(home: home, registered: ["muse"], requireRegistered: false)
+        let reloaded = RecipientRegistry.load(home: home, environment: [:])
+        XCTAssertEqual(reloaded.registered, ["muse"])
+        XCTAssertFalse(reloaded.requireRegistered)
+    }
+
+    func testSourceReflectsOriginAndEnvOverride() throws {
+        let home = makeTempHome()
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let none = RecipientRegistry.load(home: home, environment: [:])
+        XCTAssertEqual(none.source, .none)
+        XCTAssertFalse(none.environmentOverridden)
+        try RecipientRegistry.save(home: home, registered: ["codex"], requireRegistered: false)
+        let file = RecipientRegistry.load(home: home, environment: [:])
+        XCTAssertEqual(file.source, .file)
+        let env = RecipientRegistry.load(home: home, environment: ["AUDITORY_LINK_REQUIRE_REGISTERED": "1"])
+        XCTAssertEqual(env.source, .environment)
+        XCTAssertTrue(env.environmentOverridden)
+        XCTAssertTrue(env.requireRegistered)
+        let envList = RecipientRegistry.load(home: home, environment: ["AUDITORY_LINK_RECIPIENTS": "muse, claude"])
+        XCTAssertEqual(envList.source, .environment)
+        XCTAssertEqual(envList.registered, ["muse", "claude"])
+    }
+
+    func testServerRegistryCanBeUpdatedAtRuntime() async throws {
+        let home = makeTempHome()
+        let server = try AuditoryLinkServer(homeDirectory: home)
+        _ = try server.start()
+        defer { server.stop() }
+        let before = await httpCall(server: server, method: "GET", path: "/v1/capabilities", recipient: "stranger")
+        XCTAssertEqual(before.status, 200)
+        server.updateRecipients(RecipientRegistry(registered: ["claude-desktop"], requireRegistered: true))
+        let after = await httpCall(server: server, method: "GET", path: "/v1/capabilities", recipient: "stranger")
+        XCTAssertEqual(after.status, 403)
+        XCTAssertEqual(errorCode(after.json), "RECIPIENT_NOT_REGISTERED")
+        let ok = await httpCall(server: server, method: "GET", path: "/v1/capabilities", recipient: "CLAUDE-DESKTOP")
+        XCTAssertEqual(ok.status, 200)
+        let client = ok.json["client"] as? [String: Any] ?? [:]
+        XCTAssertEqual(client["source"] as? String, "default")
+        XCTAssertEqual(client["environment_overridden"] as? Bool, false)
+        XCTAssertEqual(client["registered_aliases"] as? [String], ["claude-desktop"])
+    }
+
     func testServerAllowsAnyRecipientByDefault() async throws {
         let home = makeTempHome()
         let server = try AuditoryLinkServer(homeDirectory: home)

@@ -114,3 +114,11 @@ v0.4의 핵심은 모의/스텁이 아니라 **실제 포맷 파싱 → 통합 `
 - Logic 바이너리 `ProjectData`(플러그인·믹서·클립·MIDI·오토메이션)는 비공개 포맷이라 미파싱.
 - Pro Tools는 실제 PTSL gRPC 연결 없이 JSON 브리지 봉투·응답 매핑만 검증.
 - REAPER Web Remote / AbletonOSC는 가짜 전송 계층으로 검증했고 실제 DAW 프로세스와의 UDP/HTTP 통신은 미검증.
+
+## 6. v0.5 검증 (2026-12-21 · 5차 사이클)
+
+- 변경 요약: PRD §12 — REAPER 템포 맵(`TEMPOENVEX`), Ableton `.als` 샘플레이트(`SampleRef/DefaultSampleRate`)·추가 필드·파라미터 `normalized`·MainTrack 오토메이션 타깃, Logic `.logicx` `Media/` 목록·SMF `.mid` 요약, 메뉴막대 수신처 관리(DB 아님 — `recipients.json` 편집·저장).
+- 신규 XCTest: `REAPERTempoMapTests` 5 + `DAWTempoMapTests` 3, `DAWAbletonV05Tests` 6, `LogicMediaV05Tests` 7(+ SMF 단위 검증 포함), `RecipientRegistryTests` v0.5 3 — 총 **신규 24개**.
+- 기존 105개 회귀 0건 전제: REAPER 맵 없는 픽스처 기대값 불변(`testNoTempoEnvMatchesSingleTempoBehaviour`), Ableton 픽스처 확장 필드 외 기존 단언 유지, Logic `.logicx` 기존 9개 유지.
+- CI 결과(로컬 워크스페이스에는 Swift 없음 → GitHub Actions macos-15에서 확인): [run 50699499815](https://github.com/WONHEEJANG/auditory-link/actions/runs/50699499815) · PR #2 · 커밋 `84b871d` — **success**: Build(debug) ✅ · XCTest **130개 0 실패** (21.64 s) ✅ · `make-app.sh` release 번들(0.5.0) ✅ · 헤드리스 E2E `SELFTEST OK — all assertions passed` ✅ · QA-07 벤치 PASSED — 100회 × 8,000 ms: p50 **3.64 ms**, p95 **4.28 ms**, p99 **5.0 ms**, max **5.83 ms**, 오류 0 (기준 p95 ≤ 500 ms) · 아티팩트 업로드(0.3.0 호환 이름) ✅. 직전 run 50699224809(`b132a9c`)는 130개 중 5실패(SMF 헤더 청크 skip 버그, 픽스처에 추가한 Tempo 오토메이션 레인 수 기대값, 정리 테스트의 유효 8s 포인트 누락) → 수정 후 전부 통과.
+- 맥북 실기 검증: 미실시(5차 사이클 중 원희-MACBOOK이 macOS 잠금 화면 — CRD 세션 열어 두고 대기). v0.4 실기 검증(캡처·측정·스펙트로그램·승인창 첫 클릭→WAV·실제 `.logicx` 파싱)도 함께 대기 중.

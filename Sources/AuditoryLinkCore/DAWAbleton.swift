@@ -159,6 +159,32 @@ private func alsDevicesContainer(_ deviceChain: XMLTreeNode?) -> XMLTreeNode? {
 
 // MARK: - Ableton Live Set (.als) parser
 
+/// v0.5: .als has no song-level sample-rate field. The only rate Live stores is the audio
+/// file's `SampleRef/DefaultSampleRate`; we report it when present (first rate found) and
+/// note when several differ.
+private func alsScanSampleRate(liveSet: XMLTreeNode) -> (rate: Double?, warning: String?) {
+    var rates: [Double] = []
+    for ref in liveSet.descendants("SampleRef") {
+        if let sr = alsDouble(ref.child("DefaultSampleRate")), sr.isFinite, sr > 0 {
+            rates.append(sr.rounded())
+        }
+    }
+    let unique = Array(Set(rates)).sorted()
+    if unique.isEmpty {
+        return (nil, "ALS에는 세트 샘플레이트 필드가 없고 SampleRef/DefaultSampleRate도 없어 sample_rate_hz를 비웁니다.")
+    }
+    if unique.count > 1 {
+        let list = unique.map { String(format: "%.0f", $0) }.joined(separator: ", ")
+        return (unique[0], "SampleRef/DefaultSampleRate가 여러 값(\(list) Hz)입니다. sample_rate_hz는 첫 값 \(String(format: "%.0f", unique[0])) Hz를 사용합니다.")
+    }
+    return (unique[0], nil)
+}
+
+private func alsNormalized(_ value: Double?, minV: Double?, maxV: Double?) -> Double? {
+    guard let v = value, let mn = minV, let mx = maxV, mx > mn else { return nil }
+    return min(1.0, max(0.0, (v - mn) / (mx - mn)))
+}
+
 public enum AbletonProjectParser {
     public static func parse(url: URL) throws -> DAWSession {
         guard FileManager.default.fileExists(atPath: url.path) else {
@@ -239,8 +265,21 @@ public enum AbletonProjectParser {
             }
         }
 
+        // v0.5: main-track automation targets (Tempo, TimeSignature, Master mixer) so envelopes
+        // on any track that point at these ids get readable names.
+        var mainTargets: [String: String] = [:]
+        if let id = alsTargetId(mainMixer?.child("Tempo")?.child("AutomationTarget")) { mainTargets[id] = "Tempo" }
+        if let id = alsTargetId(mainMixer?.child("TimeSignature")?.child("AutomationTarget")) { mainTargets[id] = "TimeSignature" }
+        if let id = alsTargetId(mainMixer?.child("Volume")?.child("AutomationTarget")) { mainTargets[id] = "Master.Volume" }
+        if let id = alsTargetId(mainMixer?.child("Pan")?.child("AutomationTarget")) { mainTargets[id] = "Master.Pan" }
+
         // Master track
-        let master = parseMaster(mainTrack: mainTrack, tempo: tempo)
+        let master = parseMaster(mainTrack: mainTrack, tempo: tempo, automationTargets: &mainTargets)
+
+        // v0.5: sample rate from SampleRef/DefaultSampleRate (ALS stores no set-level rate).
+        let sampleRateScan = alsScanSampleRate(liveSet: liveSet)
+        var warnings: [String] = []
+        if let w = sampleRateScan.warning { warnings.append(w) }
 
         // Locators
         var markers: [DAWMarker] = []
@@ -318,7 +357,7 @@ public enum AbletonProjectParser {
         // Tracks
         var tracks: [DAWTrack] = []
         for (i, trackNode) in trackNodes.enumerated() {
-            tracks.append(parseTrack(trackNode, index: i + 1, tempo: tempo, returnNames: returnNames, sendPreFlags: sendPreFlags))
+            tracks.append(parseTrack(trackNode, index: i + 1, tempo: tempo, returnNames: returnNames, sendPreFlags: sendPreFlags, baseTargets: mainTargets))
         }
 
         let fileURL = filePath.map { URL(fileURLWithPath: $0) }
@@ -335,7 +374,7 @@ public enum AbletonProjectParser {
             projectFormat: "als",
             tempoBpm: tempo,
             timeSignature: timeSignature,
-            sampleRateHz: nil,
+            sampleRateHz: sampleRateScan.rate,
             playhead: playhead,
             selection: selection,
             loop: loop,
@@ -343,11 +382,11 @@ public enum AbletonProjectParser {
             master: master,
             tracks: tracks,
             transport: nil,
-            warnings: []
+            warnings: warnings
         )
     }
 
-    private static func parseMaster(mainTrack: XMLTreeNode?, tempo: Double?) -> DAWTrack? {
+    private static func parseMaster(mainTrack: XMLTreeNode?, tempo: Double?, automationTargets: inout [String: String]) -> DAWTrack? {
         guard let main = mainTrack else { return nil }
         let mixer = alsMixerNode(main)
         let volRaw = alsDouble(mixer?.child("Volume"))
@@ -360,8 +399,7 @@ public enum AbletonProjectParser {
         }
         let soloed = alsBool(mixer?.child("SoloSink")) ?? alsBool(mixer?.child("Solo")) ?? false
         let deviceChain = main.child("DeviceChain")
-        var dummyTargets: [String: String] = [:]
-        let devices = parseDevices(deviceChain: deviceChain, tempo: tempo, automationTargets: &dummyTargets)
+        let devices = parseDevices(deviceChain: deviceChain, tempo: tempo, automationTargets: &automationTargets)
         return DAWTrack(
             id: "master",
             index: 0,
@@ -386,7 +424,7 @@ public enum AbletonProjectParser {
         )
     }
 
-    private static func parseTrack(_ node: XMLTreeNode, index: Int, tempo: Double?, returnNames: [String], sendPreFlags: [Bool]) -> DAWTrack {
+    private static func parseTrack(_ node: XMLTreeNode, index: Int, tempo: Double?, returnNames: [String], sendPreFlags: [Bool], baseTargets: [String: String] = [:]) -> DAWTrack {
         let kindTag = node.name
         let id = node.attributes["Id"] ?? "track-\(index)"
         let nameNode = node.child("Name")
@@ -451,8 +489,8 @@ public enum AbletonProjectParser {
             }
         }
 
-        // Automation target map for readable lane names
-        var targets: [String: String] = [:]
+        // Automation target map for readable lane names (main-track targets first, track targets override)
+        var targets: [String: String] = baseTargets
         for (nodeName, label) in [("Volume", "Volume"), ("Pan", "Pan"), ("Speaker", "Speaker"), ("SoloSink", "SoloSink"), ("Send", "Send")] {
             if let targetId = alsTargetId(mixer?.child(nodeName)?.child("AutomationTarget") ?? mixer?.child(nodeName)?.child("Send")?.child("AutomationTarget")) {
                 targets[targetId] = label
@@ -469,6 +507,12 @@ public enum AbletonProjectParser {
         let parentGroup = alsDouble(node.child("TrackGroupId")).map { Int($0.rounded()) }
         var parentId: String? = nil
         if let g = parentGroup, g >= 0 { parentId = String(g) }
+
+        // v0.5: track freeze state + TrackDelay (Value in seconds, or samples when IsValueSampleBased)
+        let frozen = alsBool(node.child("Freeze"))
+        let delayNode = node.child("TrackDelay")
+        let trackDelayRaw = delayNode.flatMap { alsDouble($0.child("Value") ?? $0) }
+        let trackDelaySampleBased = delayNode.flatMap { alsBool($0.child("IsValueSampleBased")) }
 
         return DAWTrack(
             id: id,
@@ -490,7 +534,10 @@ public enum AbletonProjectParser {
             plugins: plugins,
             clips: clips,
             automation: automation,
-            peakDb: nil
+            peakDb: nil,
+            frozen: frozen,
+            trackDelayRaw: trackDelayRaw,
+            trackDelaySampleBased: trackDelaySampleBased
         )
     }
 
@@ -556,7 +603,7 @@ public enum AbletonProjectParser {
                     if let targetId = alsTargetId(p.child("AutomationTarget") ?? valueNode.child("AutomationTarget")) {
                         automationTargets[targetId] = "\(productName).\(pname)"
                     }
-                    params.append(DAWPluginParameter(index: paramIndex, name: pname, value: value, minValue: minV, maxValue: maxV, defaultValue: nil))
+                    params.append(DAWPluginParameter(index: paramIndex, name: pname, value: value, minValue: minV, maxValue: maxV, defaultValue: nil, unit: nil, normalizedValue: alsNormalized(value, minV: minV, maxV: maxV)))
                     paramIndex += 1
                 }
             } else {
@@ -569,7 +616,7 @@ public enum AbletonProjectParser {
                     if let targetId = alsTargetId(child.child("AutomationTarget")) {
                         automationTargets[targetId] = "\(productName).\(child.name)"
                     }
-                    params.append(DAWPluginParameter(index: paramIndex, name: child.name, value: value, minValue: minV, maxValue: maxV, defaultValue: nil))
+                    params.append(DAWPluginParameter(index: paramIndex, name: child.name, value: value, minValue: minV, maxValue: maxV, defaultValue: nil, unit: nil, normalizedValue: alsNormalized(value, minV: minV, maxV: maxV)))
                     paramIndex += 1
                 }
             }
@@ -674,6 +721,7 @@ public enum AbletonProjectParser {
             color = alRGBColorHex(Int(c.rounded()))
         }
         var sourceFile: String? = nil
+        var clipSampleRate: Double? = nil
         if let sampleRef = node.child("SampleRef") {
             let fileRef = sampleRef.child("FileRef")
             let path = alsValueString(fileRef?.child("Path")) ?? alsValueString(sampleRef.child("FileRef")?.child("RelativePath")) ?? alsValueString(fileRef?.child("RelativePath"))
@@ -681,6 +729,19 @@ public enum AbletonProjectParser {
                 sourceFile = p
             } else if let legacyName = alsValueString(fileRef?.child("Name")) {
                 sourceFile = legacyName
+            }
+            if let sr = alsDouble(sampleRef.child("DefaultSampleRate")), sr.isFinite, sr > 0 {
+                clipSampleRate = sr
+            }
+        }
+        // v0.5: audio clip warp mode / pitch shift (PitchCoarse semitones + PitchFine cents)
+        let warpMode = isMidi ? nil : alsDouble(node.child("WarpMode"))
+        var pitchSemitones: Double? = nil
+        if !isMidi {
+            let coarse = alsDouble(node.child("PitchCoarse"))
+            let fine = alsDouble(node.child("PitchFine"))
+            if coarse != nil || fine != nil {
+                pitchSemitones = (coarse ?? 0) + (fine ?? 0) / 100.0
             }
         }
         var notes: [DAWNote] = []
@@ -728,7 +789,10 @@ public enum AbletonProjectParser {
             location: location,
             sourceFile: sourceFile,
             color: color,
-            notes: notes
+            notes: notes,
+            warpMode: warpMode,
+            pitchSemitones: pitchSemitones,
+            sampleRateHz: clipSampleRate
         )
     }
 }

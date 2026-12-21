@@ -10,6 +10,8 @@ let alsFixtureXML = """
         <Name><EffectiveName Value="Kick In"/><UserName Value="Kick In"/></Name>
         <Color Value="16711680"/>
         <TrackGroupId Value="-1"/>
+        <TrackDelay><Value Value="-0.5"/><IsValueSampleBased Value="false"/></TrackDelay>
+        <Freeze Value="false"/>
         <DeviceChain>
           <AudioInputRouting><Target Value="AudioIn/External/S0"/><UpperDisplayString Value="Ext. In"/><LowerDisplayString Value="1/2"/></AudioInputRouting>
           <AudioOutputRouting><Target Value="AudioOut/Master"/><UpperDisplayString Value="Master"/><LowerDisplayString Value=""/></AudioOutputRouting>
@@ -41,7 +43,10 @@ let alsFixtureXML = """
                     <Disabled Value="false"/>
                     <Loop><LoopOn Value="true"/></Loop>
                     <Color Value="14"/>
-                    <SampleRef><FileRef><RelativePath Value="Samples/Kick.wav"/></FileRef></SampleRef>
+                    <WarpMode Value="4"/>
+                    <PitchCoarse Value="2"/>
+                    <PitchFine Value="-50"/>
+                    <SampleRef><FileRef><RelativePath Value="Samples/Kick.wav"/></FileRef><DefaultSampleRate Value="48000"/></SampleRef>
                   </AudioClip>
                 </Events>
               </ArrangerAutomation>
@@ -66,7 +71,7 @@ let alsFixtureXML = """
                 <ParameterList>
                   <PluginFloatParameter>
                     <ParameterName Value="Threshold"/>
-                    <ParameterValue><Manual Value="-18.5"/></ParameterValue>
+                    <ParameterValue><Manual Value="-18.5"/><MidiControllerRange><Min Value="-60"/><Max Value="0"/></MidiControllerRange></ParameterValue>
                   </PluginFloatParameter>
                   <PluginFloatParameter>
                     <ParameterName Value="Ratio"/>
@@ -174,6 +179,10 @@ let alsFixtureXML = """
               <EnvelopeTarget><PointeeId Value="3001"/></EnvelopeTarget>
               <Automation><Events><FloatEvent Id="0" Time="0" Value="0.8"/><FloatEvent Id="1" Time="32" Value="1.0"/></Events></Automation>
             </AutomationEnvelope>
+            <AutomationEnvelope Id="2">
+              <EnvelopeTarget><PointeeId Value="9001"/></EnvelopeTarget>
+              <Automation><Events><FloatEvent Id="0" Time="0" Value="124"/><FloatEvent Id="1" Time="64" Value="140"/></Events></Automation>
+            </AutomationEnvelope>
           </Envelopes>
         </AutomationEnvelopes>
       </MidiTrack>
@@ -200,8 +209,8 @@ let alsFixtureXML = """
           <Pan><Manual Value="0"/></Pan>
           <Speaker><Manual Value="true"/></Speaker>
           <SoloSink Value="false"/>
-          <Tempo><Manual Value="124"/></Tempo>
-          <TimeSignature><Manual Value="201"/></TimeSignature>
+          <Tempo><Manual Value="124"/><AutomationTarget Id="9001"/></Tempo>
+          <TimeSignature><Manual Value="201"/><AutomationTarget Id="9002"/></TimeSignature>
         </Mixer>
         <DeviceChain>
           <Devices>
@@ -377,9 +386,11 @@ final class DAWAbletonParserTests: XCTestCase {
         XCTAssertEqual(slot.notes[0].pitch, 67)
         XCTAssertEqual(slot.notes[0].startBeat, 0.0, accuracy: 0.0001)
         XCTAssertEqual(synth.midiNoteCount, 4)
-        XCTAssertEqual(synth.automation.count, 1)
-        XCTAssertEqual(synth.automation[0].name, "Volume")
-        XCTAssertEqual(synth.automation[0].pointCount, 2)
+        // v0.5: fixture MidiTrack has two envelopes — Volume (3001) and main-track Tempo (9001).
+        XCTAssertEqual(synth.automation.count, 2)
+        let volumeLane = try XCTUnwrap(synth.automation.first { $0.name == "Volume" })
+        XCTAssertEqual(volumeLane.pointCount, 2)
+        XCTAssertTrue(synth.automation.contains { $0.name == "Tempo" })
 
         // Group and return tracks
         XCTAssertEqual(session.tracks[2].name, "Drums Bus")
@@ -589,5 +600,93 @@ final class AbletonOSCTests: XCTestCase {
 
         let none = AbletonAdapter(projectPath: nil, oscEnabled: false, oscTransport: silent).load()
         XCTAssertEqual(none.probe.state, "not_configured")
+    }
+}
+
+
+// MARK: - v0.5: ALS sample rate, extra fields, automation/parameter mapping
+
+final class DAWAbletonV05Tests: XCTestCase {
+    private func parse(_ xml: String) throws -> DAWSession {
+        return try AbletonProjectParser.parse(xmlData: Data(xml.utf8), filePath: "/tmp/v05_set.als")
+    }
+
+    func testSampleRateFromSampleRefAndNoWarningWhenConsistent() throws {
+        let session = try parse(alsFixtureXML)
+        XCTAssertEqual(session.sampleRateHz ?? -1, 48000.0, accuracy: 0.0001)
+        XCTAssertFalse(session.warnings.contains { $0.contains("SampleRef") })
+    }
+
+    func testSampleRateNullWithWarningWhenNoSampleRefRate() throws {
+        let xml = alsFixtureXML.replacingOccurrences(of: "<DefaultSampleRate Value=\"48000\"/>", with: "")
+        let session = try parse(xml)
+        XCTAssertNil(session.sampleRateHz)
+        XCTAssertTrue(session.warnings.contains { $0.contains("DefaultSampleRate") })
+    }
+
+    func testMixedSampleRatesUseFirstWithWarning() throws {
+        let xml = alsFixtureXML.replacingOccurrences(
+            of: "<SampleRef><FileRef><RelativePath Value=\"Samples/Kick.wav\"/></FileRef><DefaultSampleRate Value=\"48000\"/></SampleRef>",
+            with: "<SampleRef><FileRef><RelativePath Value=\"Samples/Kick.wav\"/></FileRef><DefaultSampleRate Value=\"44100\"/></SampleRef><SampleRef><FileRef><RelativePath Value=\"Samples/Other.wav\"/></FileRef><DefaultSampleRate Value=\"48000\"/></SampleRef>")
+        let session = try parse(xml)
+        XCTAssertEqual(session.sampleRateHz ?? -1, 44100.0, accuracy: 0.0001)
+        XCTAssertTrue(session.warnings.contains { $0.contains("여러 값") })
+    }
+
+    func testTrackFreezeAndDelayFields() throws {
+        let session = try parse(alsFixtureXML)
+        let kick = session.tracks[0]
+        XCTAssertEqual(kick.frozen, false)
+        XCTAssertEqual(kick.trackDelayRaw ?? 99, -0.5, accuracy: 0.0001)
+        XCTAssertEqual(kick.trackDelaySampleBased, false)
+        let json = kick.jsonObject(detail: "summary")
+        XCTAssertEqual(json["frozen"] as? Bool, false)
+        XCTAssertEqual(json["track_delay_raw"] as? Double ?? 99, -0.5, accuracy: 0.0001)
+        XCTAssertEqual(json["track_delay_is_sample_based"] as? Bool, false)
+        // Tracks without TrackDelay/Freeze stay nil.
+        XCTAssertNil(session.tracks[1].frozen)
+        XCTAssertNil(session.tracks[1].trackDelayRaw)
+    }
+
+    func testAudioClipWarpModePitchAndSampleRate() throws {
+        let session = try parse(alsFixtureXML)
+        let clip = session.tracks[0].clips[0]
+        XCTAssertEqual(clip.warpMode ?? -1, 4.0, accuracy: 0.0001)
+        XCTAssertEqual(clip.pitchSemitones ?? 99, 1.5, accuracy: 0.0001) // 2 semitones - 50 cents
+        XCTAssertEqual(clip.sampleRateHz ?? -1, 48000.0, accuracy: 0.0001)
+        let json = clip.jsonObject
+        XCTAssertEqual(json["warp_mode"] as? Double ?? -1, 4.0, accuracy: 0.0001)
+        XCTAssertEqual(json["pitch_semitones"] as? Double ?? 99, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(json["sample_rate_hz"] as? Double ?? -1, 48000.0, accuracy: 0.0001)
+        // MIDI clips do not get audio warp fields.
+        let midiClip = session.tracks[1].clips[0]
+        XCTAssertNil(midiClip.warpMode)
+        XCTAssertNil(midiClip.pitchSemitones)
+    }
+
+    func testParameterNormalizedValueFromMidiControllerRange() throws {
+        let session = try parse(alsFixtureXML)
+        let comp = session.tracks[0].plugins[1]
+        let threshold = try XCTUnwrap(comp.parameters.first { $0.name == "Threshold" })
+        // (-18.5 - -60) / (0 - -60) = 0.691666...
+        XCTAssertEqual(threshold.normalizedValue ?? -1, 41.5 / 60.0, accuracy: 0.0001)
+        let json = threshold.jsonObject
+        XCTAssertEqual(json["normalized"] as? Double ?? -1, 41.5 / 60.0, accuracy: 0.0001)
+        // No range -> normalized is nil.
+        let ratio = try XCTUnwrap(comp.parameters.first { $0.name == "Ratio" })
+        XCTAssertNil(ratio.normalizedValue)
+    }
+
+    func testMainTrackTempoAutomationTargetResolvesOnTrackEnvelope() throws {
+        let session = try parse(alsFixtureXML)
+        let midi = session.tracks[1]
+        // Envelope 3001 -> "Volume" (existing); envelope 9001 -> "Tempo" (main-track target).
+        let names = midi.automation.map { $0.name }
+        XCTAssertTrue(names.contains("Volume"))
+        XCTAssertTrue(names.contains("Tempo"), "expected Tempo lane, got \(names)")
+        let tempoLane = try XCTUnwrap(midi.automation.first { $0.name == "Tempo" })
+        XCTAssertEqual(tempoLane.targetId, "9001")
+        XCTAssertEqual(tempoLane.points.count, 2)
+        XCTAssertEqual(tempoLane.points[0].value, 124.0, accuracy: 0.0001)
     }
 }
