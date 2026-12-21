@@ -397,7 +397,7 @@ public enum MixReportExporter {
 
     private static func fmt(_ v: Double?, _ digits: Int = 2, suffix: String = "") -> String {
         guard let v = v, v.isFinite else { return "n/a" }
-        return String(format: "%.\\(digits)f%@", v, suffix)
+        return String(format: "%.\(digits)f%@", v, suffix)
     }
 
     private static func snapLine(_ index: Int, _ s: MixHistorySnapshot) -> String {
