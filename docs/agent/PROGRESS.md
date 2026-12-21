@@ -34,6 +34,8 @@
 ## v0.13 (2026-12-22 12차 — 믹스 히스토리·섹션 인식 타깃·Markdown 리포트)
 
 - 02:05 핸드오프 시작, 기준 `d7e6d87`(v0.12.0 문서), 브랜치 `v0.13/mix-history-section-targets-report` → PR #9. 맥북 CRD 접속 금지(잠금·취침) → 리눅스 코드 + macOS CI 검증.
+- CI 3회 실패 수정: `352d1bd` self.history 초기화 순서 → `cd86955`; `roundSigned` 라벨 → `97b72e0`; `fmt` String(format:) 보간 이중 백슬래시 크래시 → `82dad56`. GitHub macOS 러너 대기열 지연(cancel→rerun으로 즉시 배정).
+- 02:44 run 50859432402 attempt 2(`82dad56`) **success** — XCTest 220/220(94.7 s)·app 0.13.0·E2E `SELFTEST OK`(v0.13 체크 포함)·벤치 p50 4.98/p95 8.77 ms·아티팩트 2,316,342 B → PR #9 머지 → main CI 확인.
 - `MixHistory.swift`: `MixHistorySnapshot`·`MixHistoryStore`(history.json 0600·50개 롤링)·`MixHistory.snapshot`·`delta`·`MixReportExporter.markdown`·`comparisonPrompt`.
 - `MixAnalyzer.swift`: `sectionTypes`·`resolveSectionType`·`sectionAdjustedProfile`·`analyze(sectionType:)` + `target_comparison.section_adjusted_target`.
 - `AuditoryLinkServer.swift`: `history` 스토어·`lastAnalysis`, `GET/POST/DELETE /v1/history*`, `GET /v1/report`, analyze/compare `section_type`·`compare_to_history`·`save_snapshot`, capabilities `history`·`report`·`section_types`.

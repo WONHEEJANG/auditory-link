@@ -35,9 +35,10 @@
 - [x] HTTP: `GET /v1/history`·`POST /v1/history/snapshot`·`DELETE /v1/history`·`GET /v1/report`; analyze/compare 선택 인자 `compare_to_history`→`vs_previous_snapshot`, `save_snapshot`→`saved_snapshot`·`history_count`; capabilities `history`·`report`·`section_types`. MCP 툴 10개 유지.
 - [x] 섹션 인식 타깃: `resolveSectionType`(마커 이름 해석·서버 DAW 마커 자동 추론)·`sectionAdjustedProfile`(intro/breakdown/outro −8 dB LUFS·+2 dB crest, verse/bridge −3 dB·+1 dB, chorus/drop/hook 풀 에너지)·`section_adjusted_target` 반환·미지 값 400.
 - [x] 메인 창: 믹스 히스토리 타임라인(스냅샷 저장·Take 델타 배지·AI 비교 프롬프트 복사·지우기) + 믹스 진단 리포트(복사·`.md` 내보내기).
-- [x] 테스트: 신규 XCTest 14개(`V013Tests.swift`) → 총 219개, `scripts/ci_driver.py` v0.13 E2E, 버전 0.13/0.13.0/0.13.0.
+- [x] 테스트: 신규 XCTest 14개(`V013Tests.swift`) → 총 220개(CI 실측), `scripts/ci_driver.py` v0.13 E2E, 버전 0.13/0.13.0/0.13.0.
 - [x] 문서: README v0.13, PRD §19, AGENTS, VERIFICATION §14, DONE/PROGRESS.
-- [ ] PR #9 CI(macos-15) success → `main` 머지 → `main` CI success 확인(진행 중).
+- [x] PR #9 CI(macos-15) run 50859432402 attempt 2(`82dad56`) success — Build·XCTest 220/220(94.7 s)·app 0.13.0·E2E `SELFTEST OK`·벤치 p50 4.98/p95 8.77 ms·아티팩트 2,316,342 B → `main` 머지.
+- [ ] `main` CI success 확인.
 - [ ] 맥북 실기 검증(v0.12 + v0.13 함께, 잠금 해제 후): `live_v012.py`·v0.13 실기 시나리오(히스토리 스냅샷 2회·섹션 보정·리포트), 스크린샷, `v0.13.0` 태그·Release.
 
 범위 밖·미실측:
