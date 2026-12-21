@@ -65,7 +65,7 @@ public final class URLSessionTransport: HTTPTransport {
 /// loopback HTTP API using the per-install token from endpoint.json.
 public final class MCPEngine {
     public static let serverName = "auditory-link"
-    public static let serverVersion = "0.12.0"
+    public static let serverVersion = "0.13.0"
     public static let supportedProtocolVersions = ["2024-11-05", "2025-03-26", "2025-06-18"]
     public static let latestProtocolVersion = "2025-06-18"
 
@@ -123,7 +123,7 @@ public final class MCPEngine {
                 "protocolVersion": negotiatedProtocolVersion,
                 "capabilities": ["tools": ["listChanged": false]],
                 "serverInfo": ["name": MCPEngine.serverName, "version": MCPEngine.serverVersion],
-                "instructions": "Auditory Link는 DAW의 최근 오디오(측정값·스펙트로그램·승인된 원음)와 DAW 세션 데이터를 기존 AI 에이전트에 전달하는 로컬 MCP 서버입니다. 순서: get_capabilities → get_session(detail=\"summary\"|\"full\", track_ids 선택) → (필요 시) get_track_detail / get_midi_notes → measure_range → analyze_range(믹스 진단: 클리핑/헤드룸·크레스트·모노 위상 상관·스테레오 밸런스·LUFS 라우드니스·8밴드 스펙트럼 밸런스·플래그, 승인 불요; 선택 인자 target_genre로 장르 타깃 대비 target_comparison 반환) → compare_ranges(두 구간 A/B 비교: LUFS·8밴드·톤 밸런스·스테레오·헤드룸·플래그 차이, delta=B−A, comparison_flags·loudness_guard·tone_balance 포함, 승인 불요; 선택 인자 target_genre로 장르 타깃 대비 A→B 수렴 target_convergence 반환) → get_spectrogram 또는 get_audio. analyze_range의 target_genre(pop·rock·hip_hop·rnb·lofi·jazz·edm 또는 별칭 r&b·lo-fi·hip-hop·electronic)는 레퍼런스 파일 없이 현재 구간을 장르 목표 프로파일과 비교해 target_comparison{metrics·deviations·flags·actionable_hints·summary}를 돌려줍니다(수치 기반 점검 힌트 포함). compare_ranges의 target_genre는 A→B가 목표 장르에 가까워졌는지 distance·delta_distance·converged·improved_metrics·regressed_metrics로 판정해 target_convergence로 돌려줍니다. v0.12: analyze_range는 항상 spectral_issues(1/3옥타브 돌출 공진 boxiness·harshness·sibilance·resonance와 <80 Hz 서브베이스 위상 상쇄)와 mono_compatibility(모노 합산 손실·밴드별 손실·good/caution/poor 등급)와 이를 잇는 actionable_hints를 포함합니다. analyze_range·compare_ranges의 선택 인자 reference_path(reference_start_sec·reference_end_sec)로 로컬 레퍼런스 오디오 파일(WAV/AIFF/MP3/M4A)을 읽어 LUFS-매칭 8밴드·1/3옥타브 차이·다이내믹·스테레오 차이를 reference_comparison으로 반환하고(compare_ranges는 reference_convergence도), reference_path를 생략하면 메인 창에서 지정한 기본 레퍼런스를 사용합니다. get_session은 DAW 어댑터가 연결되면 세션 전역(DAW·프로젝트·템포·박자표·샘플레이트·플레이헤드·선택 구간·루프·마커·마스터 버스·time_signature_changes)과 트랙 목록(id·이름·유형·음소거·솔로·암·볼륨 dB·팬·색·입출력 라우팅·플러그인·센드·클립)을 반환합니다. Logic 어댑터는 track_activity(트랙별 노트 활동·마커 구간별 활성 트랙)도 제공합니다. detail=\"full\"은 플러그인 체인/파라미터·센드·클립을 포함하고, get_track_detail은 한 트랙의 플러그인 파라미터·오토메이션 커브·클립·선택적 MIDI 노트를, get_midi_notes는 [pitch, velocity, startBeat, durationBeats, channel] 배열을 반환합니다. DAW 어댑터가 없으면 트랙은 Main Mix 별칭 1개이고 상세 툴은 UNSUPPORTED를 반환합니다. get_audio(원음 WAV)는 사용자의 1회 승인이 필요하며, 승인 전 호출은 isError:true와 error.code=APPROVAL_PENDING을 반환합니다. 사용자가 앱 승인 창에서 허용한 뒤 30초 안에 같은 인자로 다시 호출하세요. 승인 요청이 만료되거나 거절되면 같은 수신처·세션은 60초 쿨다운에 들어가, 그 동안 get_audio는 새 승인 창 없이 POLICY_DENIED(reason=approval_cooldown, retry_after_seconds 포함)를 반환하므로 retry_after_seconds 뒤에 다시 시도하세요. 오류 코드: NO_SIGNAL, NOT_ENOUGH_AUDIO, STALE_RANGE, POLICY_DENIED, APPROVAL_PENDING, UNSUPPORTED, TOO_LARGE, NOT_FOUND, BAD_REQUEST."
+                "instructions": "Auditory Link는 DAW의 최근 오디오(측정값·스펙트로그램·승인된 원음)와 DAW 세션 데이터를 기존 AI 에이전트에 전달하는 로컬 MCP 서버입니다. 순서: get_capabilities → get_session(detail=\"summary\"|\"full\", track_ids 선택) → (필요 시) get_track_detail / get_midi_notes → measure_range → analyze_range(믹스 진단: 클리핑/헤드룸·크레스트·모노 위상 상관·스테레오 밸런스·LUFS 라우드니스·8밴드 스펙트럼 밸런스·플래그, 승인 불요; 선택 인자 target_genre로 장르 타깃 대비 target_comparison 반환) → compare_ranges(두 구간 A/B 비교: LUFS·8밴드·톤 밸런스·스테레오·헤드룸·플래그 차이, delta=B−A, comparison_flags·loudness_guard·tone_balance 포함, 승인 불요; 선택 인자 target_genre로 장르 타깃 대비 A→B 수렴 target_convergence 반환) → get_spectrogram 또는 get_audio. analyze_range의 target_genre(pop·rock·hip_hop·rnb·lofi·jazz·edm 또는 별칭 r&b·lo-fi·hip-hop·electronic)는 레퍼런스 파일 없이 현재 구간을 장르 목표 프로파일과 비교해 target_comparison{metrics·deviations·flags·actionable_hints·summary}를 돌려줍니다(수치 기반 점검 힌트 포함). compare_ranges의 target_genre는 A→B가 목표 장르에 가까워졌는지 distance·delta_distance·converged·improved_metrics·regressed_metrics로 판정해 target_convergence로 돌려줍니다. v0.12: analyze_range는 항상 spectral_issues(1/3옥타브 돌출 공진 boxiness·harshness·sibilance·resonance와 <80 Hz 서브베이스 위상 상쇄)와 mono_compatibility(모노 합산 손실·밴드별 손실·good/caution/poor 등급)와 이를 잇는 actionable_hints를 포함합니다. analyze_range·compare_ranges의 선택 인자 reference_path(reference_start_sec·reference_end_sec)로 로컬 레퍼런스 오디오 파일(WAV/AIFF/MP3/M4A)을 읽어 LUFS-매칭 8밴드·1/3옥타브 차이·다이내믹·스테레오 차이를 reference_comparison으로 반환하고(compare_ranges는 reference_convergence도), reference_path를 생략하면 메인 창에서 지정한 기본 레퍼런스를 사용합니다. get_session은 DAW 어댑터가 연결되면 세션 전역(DAW·프로젝트·템포·박자표·샘플레이트·플레이헤드·선택 구간·루프·마커·마스터 버스·time_signature_changes)과 트랙 목록(id·이름·유형·음소거·솔로·암·볼륨 dB·팬·색·입출력 라우팅·플러그인·센드·클립)을 반환합니다. Logic 어댑터는 track_activity(트랙별 노트 활동·마커 구간별 활성 트랙)도 제공합니다. detail=\"full\"은 플러그인 체인/파라미터·센드·클립을 포함하고, get_track_detail은 한 트랙의 플러그인 파라미터·오토메이션 커브·클립·선택적 MIDI 노트를, get_midi_notes는 [pitch, velocity, startBeat, durationBeats, channel] 배열을 반환합니다. DAW 어댑터가 없으면 트랙은 Main Mix 별칭 1개이고 상세 툴은 UNSUPPORTED를 반환합니다. get_audio(원음 WAV)는 사용자의 1회 승인이 필요하며, 승인 전 호출은 isError:true와 error.code=APPROVAL_PENDING을 반환합니다. 사용자가 앱 승인 창에서 허용한 뒤 30초 안에 같은 인자로 다시 호출하세요. 승인 요청이 만료되거나 거절되면 같은 수신처·세션은 60초 쿨다운에 들어가, 그 동안 get_audio는 새 승인 창 없이 POLICY_DENIED(reason=approval_cooldown, retry_after_seconds 포함)를 반환하므로 retry_after_seconds 뒤에 다시 시도하세요. 오류 코드: NO_SIGNAL, NOT_ENOUGH_AUDIO, STALE_RANGE, POLICY_DENIED, APPROVAL_PENDING, UNSUPPORTED, TOO_LARGE, NOT_FOUND, BAD_REQUEST. v0.13: analyze_range 선택 인자 section_type(intro·verse·pre_chorus·chorus·hook·drop·bridge·breakdown·outro; 생략 시 DAW 마커 이름에서 자동 추론)로 섹션별 타깃 LUFS 허용 범위를 보정한 section_adjusted_target을 반환합니다. analyze_range·compare_ranges에 compare_to_history:true를 주면 직전 히스토리 스냅샷 대비 vs_previous_snapshot(LUFS·crest·모노·Ref 거리 변화, 해소/신규 문제, summary)을, save_snapshot:true는 현재 결과를 history.json(최대 50개)에 자동 저장합니다. 히스토리·리포트는 HTTP 전용 API(GET /v1/history, POST /v1/history/snapshot, DELETE /v1/history, GET /v1/report)로도 제공하며 MCP 툴 수는 10개 그대로입니다."
             ]
             return response(id: idAny, result: result)
 
@@ -285,7 +285,10 @@ public final class MCPEngine {
                     "target_genre": ["type": "string", "description": "선택: 장르 타깃 비교 (pop, rock, hip_hop, rnb, lofi, jazz, edm; 별칭 r&b·lo-fi·hip-hop·electronic 허용)"],
                     "reference_path": ["type": "string", "description": "선택: 로컬 레퍼런스 오디오 파일 경로(WAV·AIFF·MP3·M4A·AAC·CAF·FLAC). 최대 30초 구간을 48 kHz 스테레오로 읽어 LUFS-매칭 8밴드·1/3옥타브·다이내믹·스테레오 차이를 reference_comparison으로 반환. 생략하면 메인 창 기본 레퍼런스(있으면) 사용"],
                     "reference_start_sec": ["type": "number", "minimum": 0, "description": "선택: 레퍼런스 분석 시작 위치(초, 기본 0)"],
-                    "reference_end_sec": ["type": "number", "minimum": 0, "description": "선택: 레퍼런스 분석 종료 위치(초, 시작보다 커야 함). 생략 시 시작부터 최대 30초 또는 파일 끝"]
+                    "reference_end_sec": ["type": "number", "minimum": 0, "description": "선택: 레퍼런스 분석 종료 위치(초, 시작보다 커야 함). 생략 시 시작부터 최대 30초 또는 파일 끝"],
+                    "section_type": ["type": "string", "description": "선택: 편곡 섹션 타입(intro, verse, pre_chorus, chorus, hook, drop, bridge, breakdown, outro; 'Verse 1'·'Pre-Chorus' 같은 마커 이름도 인식). 생략 시 DAW 마커 이름에서 자동 추론. intro/breakdown/outro는 타깃 LUFS 허용 하한을 넓히고 chorus/drop/hook은 풀 에너지 기준으로 평가해 section_adjusted_target을 반환"],
+                    "compare_to_history": ["type": "boolean", "description": "선택: true면 직전 믹스 히스토리 스냅샷 대비 vs_previous_snapshot(LUFS 변화·Ref 거리 개선·해소/신규 문제 대역·summary)을 반환"],
+                    "save_snapshot": ["type": "boolean", "description": "선택: true면 이 분석 결과를 믹스 히스토리(history.json, 최대 50개 롤링)에 스냅샷으로 저장(snapshot·history_count 반환)"]
                 ],
                 "required": ["session_id", "range_id"],
                 "additionalProperties": false
@@ -304,7 +307,9 @@ public final class MCPEngine {
                     "target_genre": ["type": "string", "description": "선택: 장르 타깃 대비 A→B 수렴 판정 (pop, rock, hip_hop, rnb, lofi, jazz, edm; 별칭 r&b·lo-fi·hip-hop·electronic 허용)"],
                     "reference_path": ["type": "string", "description": "선택: 로컬 레퍼런스 오디오 파일 경로(WAV·AIFF·MP3·M4A 등). B의 reference_comparison과 A→B reference_convergence를 반환. 생략하면 메인 창 기본 레퍼런스(있으면) 사용"],
                     "reference_start_sec": ["type": "number", "minimum": 0, "description": "선택: 레퍼런스 분석 시작 위치(초, 기본 0)"],
-                    "reference_end_sec": ["type": "number", "minimum": 0, "description": "선택: 레퍼런스 분석 종료 위치(초, 시작보다 커야 함)"]
+                    "reference_end_sec": ["type": "number", "minimum": 0, "description": "선택: 레퍼런스 분석 종료 위치(초, 시작보다 커야 함)"],
+                    "compare_to_history": ["type": "boolean", "description": "선택: true면 B 분석을 직전 믹스 히스토리 스냅샷과 비교한 vs_previous_snapshot을 반환"],
+                    "save_snapshot": ["type": "boolean", "description": "선택: true면 B 분석을 믹스 히스토리에 스냅샷으로 저장"]
                 ],
                 "required": ["session_id", "range_id_a", "range_id_b"],
                 "additionalProperties": false
@@ -461,7 +466,7 @@ public final class MCPEngine {
                 }
                 analyzeBody["target_genre"] = genre
             }
-            for key in ["reference_path", "reference_start_sec", "reference_end_sec"] {
+            for key in ["reference_path", "reference_start_sec", "reference_end_sec", "section_type", "compare_to_history", "save_snapshot"] {
                 if let v = arguments[key], !(v is NSNull) { analyzeBody[key] = v }
             }
             body = analyzeBody
@@ -484,7 +489,7 @@ public final class MCPEngine {
                 }
                 compareBody["target_genre"] = genre
             }
-            for key in ["reference_path", "reference_start_sec", "reference_end_sec"] {
+            for key in ["reference_path", "reference_start_sec", "reference_end_sec", "compare_to_history", "save_snapshot"] {
                 if let v = arguments[key], !(v is NSNull) { compareBody[key] = v }
             }
             body = compareBody

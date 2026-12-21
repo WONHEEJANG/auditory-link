@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="0.12.0"
+VERSION="0.13.0"
 DIST_DIR="dist"
 APP_DIR="$DIST_DIR/AuditoryLink.app"
 CONFIG="${1:-release}"
