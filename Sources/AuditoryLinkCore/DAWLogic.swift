@@ -519,8 +519,8 @@ public enum LogicProjectDataParser {
     public static func parse(data: Data) -> LogicProjectDataSummary? {
         let bytes = [UInt8](data)
         guard bytes.count >= 0x18, bytes[0] == 0x23, bytes[1] == 0x47, bytes[2] == 0xC0, bytes[3] == 0xAB else { return nil }
-        let mseqTag: [UInt8] = [0x71, 0x65, 0x53, 0x4D] // on disk "qeSM" → readable "MSeq"
-        let aucoTag: [UInt8] = [0x4F, 0x43, 0x75, 0x41] // on disk "OCuA" → readable "AuCO"
+        let mseqTag: [UInt8] = Array("MSeq".utf8) // on disk the 4 bytes are stored reversed ("qeSM" on disk → tag "MSeq")
+        let aucoTag: [UInt8] = Array("AuCO".utf8) // on disk "OCuA" → tag "AuCO"
         var pos = 0x18
         var recordCount = 0
         var noteSequenceCount = 0

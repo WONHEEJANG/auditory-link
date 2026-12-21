@@ -717,7 +717,7 @@ final class ServerTests: XCTestCase {
         let aL = (lufs["a"] as? NSNumber)?.doubleValue ?? 99
         let bL = (lufs["b"] as? NSNumber)?.doubleValue ?? 99
         XCTAssertEqual(aL, -2.04, accuracy: 0.4)
-        XCTAssertEqual(bL, -8.06, accuracy: 0.5)
+        XCTAssertEqual(bL, -6.87, accuracy: 0.3)
         XCTAssertEqual((lufs["delta"] as? NSNumber)?.doubleValue ?? 99, bL - aL, accuracy: 0.01)
 
         let levels = json["levels"] as? [String: Any] ?? [:]

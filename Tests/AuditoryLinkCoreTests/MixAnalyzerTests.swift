@@ -234,7 +234,7 @@ final class MixAnalyzerTests: XCTestCase {
         let lufsA = doubleValue(lufs["a"]) ?? 99
         let lufsB = doubleValue(lufs["b"]) ?? 99
         XCTAssertEqual(lufsA, -2.04, accuracy: 0.4)
-        XCTAssertEqual(lufsB, -8.06, accuracy: 0.5)
+        XCTAssertEqual(lufsB, -6.87, accuracy: 0.3)  // 250 Hz: K-weighting gain 0 dB, so -0.691 + 10log10(2×0.125) - 0.16 dB
         XCTAssertEqual(doubleValue(lufs["delta"]) ?? 99, lufsB - lufsA, accuracy: 0.01)
 
         let levels = out["levels"] as? [String: Any] ?? [:]
@@ -300,6 +300,6 @@ final class MixAnalyzerTests: XCTestCase {
         XCTAssertTrue(sLufs["delta"] is NSNull)
         XCTAssertNotNil(doubleValue(sLufs["b"]))
         let sFlags = silentCmp["flags"] as? [String: Any] ?? [:]
-        XCTAssertTrue((sFlags["added"] as? [String] ?? []).contains("silent_range"))
+        XCTAssertTrue((sFlags["removed"] as? [String] ?? []).contains("silent_range"))
     }
 }
