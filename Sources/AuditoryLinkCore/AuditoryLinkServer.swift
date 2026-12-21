@@ -209,12 +209,14 @@ public final class AuditoryLinkServer {
                 return jsonResponse(status, obj, requestId)
             case ("POST", "/v1/spectrogram"):
                 return jsonResponse(200, try handleSpectrogram(req, requestId: requestId, recipient: recipient), requestId)
+            case ("POST", "/v1/analyze"):
+                return jsonResponse(200, try handleAnalyze(req, requestId: requestId, recipient: recipient), requestId)
             case ("POST", "/v1/stop"):
                 return jsonResponse(200, handleStop(requestId: requestId, recipient: recipient), requestId)
             case ("POST", "/v1/consent/respond"):
                 return try handleConsentRespond(req, requestId: requestId)
             default:
-                let knownPaths = ["/v1/capabilities", "/v1/session", "/v1/track", "/v1/midi", "/v1/measure", "/v1/audio", "/v1/spectrogram", "/v1/stop", "/v1/consent/respond"]
+                let knownPaths = ["/v1/capabilities", "/v1/session", "/v1/track", "/v1/midi", "/v1/measure", "/v1/audio", "/v1/spectrogram", "/v1/analyze", "/v1/stop", "/v1/consent/respond"]
                 if knownPaths.contains(req.path) {
                     throw ALError(.badRequest, "이 경로는 \(req.method) 메서드를 지원하지 않습니다.")
                 }
@@ -350,6 +352,16 @@ public final class AuditoryLinkServer {
                 "db_range": [Int(SpectrogramRenderer.minDb), Int(SpectrogramRenderer.maxDb)],
                 "requires_approval": false
             ],
+            "analysis": [
+                "supported": true,
+                "tool": "analyze_range",
+                "requires_approval": false,
+                "requires_range": true,
+                "metrics": ["levels", "dynamics", "stereo", "loudness", "spectrum", "flags"],
+                "loudness_standard": "ITU-R BS.1770-4",
+                "fft_size": MixAnalyzer.fftSize,
+                "bands": MixAnalyzer.bands.map { ["id": $0.id, "hz_low": $0.hzLow, "hz_high": $0.hzHigh] as [String: Any] }
+            ] as [String: Any],
             "session_adapter": dawManager.capabilitiesJSON(),
             "client": [
                 "recipient": recipient,
@@ -763,6 +775,38 @@ public final class AuditoryLinkServer {
             "note": "원음이 아닌 파생 시각화입니다. 측정값과 같은 공유 범위로 전달됩니다.",
             "image_base64": png.base64EncodedString()
         ]
+    }
+
+    private func handleAnalyze(_ req: HTTPRequest, requestId: String, recipient: String) throws -> [String: Any] {
+        let body = try parseBody(req.body)
+        guard let sessionId = body["session_id"] as? String, !sessionId.isEmpty else {
+            throw ALError(.badRequest, "session_id가 필요합니다.")
+        }
+        guard let rangeId = body["range_id"] as? String, !rangeId.isEmpty else {
+            throw ALError(.badRequest, "range_id가 필요합니다. 먼저 measure_range를 호출하세요.")
+        }
+        let record: RangeRecord
+        do {
+            record = try engine.validateRange(sessionId: sessionId, rangeId: rangeId, recipient: recipient)
+        } catch let error as ALError {
+            audit.log(event: "request", tool: "analyze_range", recipient: recipient, requestId: requestId, result: "error", reason: "stale_range", errorCode: error.code.rawValue)
+            throw error
+        }
+        guard let data = engine.readRange(record: record) else {
+            throw ALError(.staleRange, "구간 오디오가 더 이상 버퍼에 없습니다. 새로 측정하세요.", details: ["reason": "range_unavailable"])
+        }
+        let analysis = MixAnalyzer.analyze(left: data.left, right: data.right, sampleRate: ALSampleRate, durationMs: record.durationMs)
+        audit.log(event: "request", tool: "analyze_range", recipient: recipient, requestId: requestId, durationMs: record.durationMs, result: "ok")
+        var obj: [String: Any] = [
+            "version": ALVersion,
+            "request_id": requestId,
+            "session_id": sessionId,
+            "range_id": rangeId,
+            "pass_id": record.passId,
+            "snapshot_id": record.snapshotId
+        ]
+        for (key, value) in analysis { obj[key] = value }
+        return obj
     }
 
     private func handleStop(requestId: String, recipient: String) -> [String: Any] {

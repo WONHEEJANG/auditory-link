@@ -31,7 +31,7 @@ final class ServerTests: XCTestCase {
 
         let ok = await httpCall(server: server, method: "GET", path: "/v1/capabilities", requestId: "req-test-42")
         XCTAssertEqual(ok.status, 200)
-        XCTAssertEqual(ok.json["version"] as? String, "0.5")
+        XCTAssertEqual(ok.json["version"] as? String, "0.6")
         XCTAssertEqual(ok.json["request_id"] as? String, "req-test-42")
 
         let unknown = await httpCall(server: server, method: "GET", path: "/v1/nope")
@@ -64,7 +64,7 @@ final class ServerTests: XCTestCase {
         let cap = await httpCall(server: server, method: "GET", path: "/v1/capabilities")
         XCTAssertEqual(cap.status, 200)
         let json = cap.json
-        XCTAssertEqual(json["version"] as? String, "0.5")
+        XCTAssertEqual(json["version"] as? String, "0.6")
         XCTAssertEqual(json["state"] as? String, "capturing")
         let capture = json["capture"] as? [String: Any] ?? [:]
         XCTAssertEqual(capture["active"] as? Bool, true)
@@ -92,6 +92,12 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(spectrogram["supported"] as? Bool, true)
         XCTAssertEqual(spectrogram["width"] as? Int, 1024)
         XCTAssertEqual(spectrogram["height"] as? Int, 256)
+        let analysis = json["analysis"] as? [String: Any] ?? [:]
+        XCTAssertEqual(analysis["supported"] as? Bool, true)
+        XCTAssertEqual(analysis["tool"] as? String, "analyze_range")
+        XCTAssertEqual(analysis["requires_approval"] as? Bool, false)
+        XCTAssertEqual(analysis["loudness_standard"] as? String, "ITU-R BS.1770-4")
+        XCTAssertEqual((analysis["bands"] as? [[String: Any]])?.count, 8)
         let adapter = json["session_adapter"] as? [String: Any] ?? [:]
         XCTAssertEqual(adapter["daw_session_supported"] as? Bool, false)
         XCTAssertEqual(adapter["per_track_signal"] as? Bool, false)
@@ -177,7 +183,7 @@ final class ServerTests: XCTestCase {
         // 1) measure_range (500 ms → 2 windows)
         let measure = await httpCall(server: server, method: "POST", path: "/v1/measure", body: ["session_id": sid, "duration_ms": 500], requestId: "req-m1")
         XCTAssertEqual(measure.status, 200)
-        XCTAssertEqual(measure.json["version"] as? String, "0.5")
+        XCTAssertEqual(measure.json["version"] as? String, "0.6")
         XCTAssertEqual(measure.json["request_id"] as? String, "req-m1")
         XCTAssertEqual(measure.json["range_id"] as? String, "r1")
         XCTAssertEqual(measure.json["pass_id"] as? String, "p1")
@@ -322,6 +328,99 @@ final class ServerTests: XCTestCase {
         let badStep = await httpCall(server: server, method: "POST", path: "/v1/audio", body: ["session_id": sid, "range_id": range2, "duration_ms": 300])
         XCTAssertEqual(badStep.status, 400)
         XCTAssertEqual(errorCode(badStep.json), "BAD_REQUEST")
+    }
+
+    // MARK: v0.6 analyze_range
+
+    func testAnalyzeRangeEndpointValidationAndPayload() async throws {
+        let (server, clock, _) = try makeServer()
+        defer { server.stop() }
+        let sid = server.beginSession(source: systemSource())
+        feedSine(engine: server.engine, seconds: 2.0, startAt: 0, frequency: 1000, leftAmp: 1.0, rightAmp: 0.5)
+        clock.now = 2.0
+
+        let measure = await httpCall(server: server, method: "POST", path: "/v1/measure", body: ["session_id": sid, "duration_ms": 1000], requestId: "req-a1")
+        XCTAssertEqual(measure.status, 200)
+        let rangeId = measure.json["range_id"] as? String ?? ""
+
+        let analysis = await httpCall(server: server, method: "POST", path: "/v1/analyze", body: ["session_id": sid, "range_id": rangeId], requestId: "req-a2")
+        XCTAssertEqual(analysis.status, 200, "error: \(analysis.json)")
+        let json = analysis.json
+        XCTAssertEqual(json["version"] as? String, "0.6")
+        XCTAssertEqual(json["request_id"] as? String, "req-a2")
+        XCTAssertEqual(json["range_id"] as? String, rangeId)
+        XCTAssertEqual(json["session_id"] as? String, sid)
+        XCTAssertEqual(json["pass_id"] as? String, "p1")
+        XCTAssertEqual(json["duration_ms"] as? Int, 1000)
+        XCTAssertEqual(json["sample_rate_hz"] as? Int, 48000)
+        XCTAssertEqual(json["requires_approval"] as? Bool, false)
+        XCTAssertNotNil(json["summary"] as? String)
+
+        let levels = json["levels"] as? [String: Any] ?? [:]
+        let peak = levels["peak_dbfs"] as? [String: Any] ?? [:]
+        XCTAssertEqual((peak["L"] as? NSNumber)?.doubleValue ?? 99, 0.0, accuracy: 0.2)
+        XCTAssertEqual((peak["R"] as? NSNumber)?.doubleValue ?? 99, -6.02, accuracy: 0.2)
+        let rms = levels["rms_dbfs"] as? [String: Any] ?? [:]
+        XCTAssertEqual((rms["L"] as? NSNumber)?.doubleValue ?? 99, -3.01, accuracy: 0.2)
+        XCTAssertEqual((rms["R"] as? NSNumber)?.doubleValue ?? 99, -9.03, accuracy: 0.2)
+        XCTAssertEqual((rms["overall"] as? NSNumber)?.doubleValue ?? 99, -5.05, accuracy: 0.2)
+        XCTAssertEqual((levels["crest_factor_db"] as? NSNumber)?.doubleValue ?? 99, 5.05, accuracy: 0.2)
+        XCTAssertEqual((levels["headroom_db"] as? NSNumber)?.doubleValue ?? 99, 0.0, accuracy: 0.1)
+        XCTAssertGreaterThan(levels["clipped_samples"] as? Int ?? 0, 0)
+        let dc = levels["dc_offset"] as? [String: Any] ?? [:]
+        XCTAssertEqual((dc["L"] as? NSNumber)?.doubleValue ?? 99, 0.0, accuracy: 0.001)
+
+        let dynamics = json["dynamics"] as? [String: Any] ?? [:]
+        XCTAssertEqual(dynamics["window_count"] as? Int, 4)
+        XCTAssertEqual(dynamics["silent_windows"] as? Int, 0)
+        XCTAssertEqual((dynamics["rms_range_db"] as? NSNumber)?.doubleValue ?? 99, 0.0, accuracy: 0.5)
+
+        let stereo = json["stereo"] as? [String: Any] ?? [:]
+        XCTAssertEqual((stereo["phase_correlation"] as? NSNumber)?.doubleValue ?? 9, 1.0, accuracy: 0.01)
+        XCTAssertEqual((stereo["mono_sum_loss_db"] as? NSNumber)?.doubleValue ?? 99, -0.46, accuracy: 0.1)
+        XCTAssertEqual((stereo["stereo_balance_db"] as? NSNumber)?.doubleValue ?? 99, 6.02, accuracy: 0.2)
+        XCTAssertNotNil(stereo["side_mid_ratio_db"] as? NSNumber)
+
+        let loudness = json["loudness"] as? [String: Any] ?? [:]
+        XCTAssertEqual(loudness["standard"] as? String, "ITU-R BS.1770-4")
+        XCTAssertEqual((loudness["integrated_lufs"] as? NSNumber)?.doubleValue ?? 99, -2.04, accuracy: 0.3)
+        XCTAssertEqual((loudness["momentary_max_lufs"] as? NSNumber)?.doubleValue ?? 99, -2.04, accuracy: 0.3)
+        XCTAssertGreaterThan(loudness["gating_blocks"] as? Int ?? 0, 0)
+
+        let spectrum = json["spectrum"] as? [String: Any] ?? [:]
+        XCTAssertEqual(spectrum["dominant_band"] as? String, "mid")
+        XCTAssertEqual((spectrum["centroid_hz"] as? NSNumber)?.doubleValue ?? 0, 1000.0, accuracy: 60.0)
+        let bands = spectrum["bands"] as? [[String: Any]] ?? []
+        XCTAssertEqual(bands.count, 8)
+        XCTAssertEqual(bands.compactMap { $0["id"] as? String }, ["sub", "bass", "low_mid", "mid", "high_mid", "presence", "brilliance", "air"])
+        XCTAssertGreaterThan((bands[3]["share_pct"] as? NSNumber)?.doubleValue ?? 0, 95.0)
+
+        let flags = json["flags"] as? [String] ?? []
+        XCTAssertTrue(flags.contains("clipping_detected"), "\(flags)")
+        XCTAssertTrue(flags.contains("low_headroom"), "\(flags)")
+
+        // Audit log records metadata only.
+        let auditEntries = server.audit.readEntries().filter { ($0["tool"] as? String) == "analyze_range" }
+        XCTAssertEqual(auditEntries.count, 1)
+        XCTAssertEqual(auditEntries.first?["result"] as? String, "ok")
+
+        // Validation and stale-range errors.
+        let missing = await httpCall(server: server, method: "POST", path: "/v1/analyze", body: ["session_id": sid])
+        XCTAssertEqual(missing.status, 400)
+        XCTAssertEqual(errorCode(missing.json), "BAD_REQUEST")
+        let stale = await httpCall(server: server, method: "POST", path: "/v1/analyze", body: ["session_id": sid, "range_id": "r999"])
+        XCTAssertEqual(stale.status, 410)
+        XCTAssertEqual(errorCode(stale.json), "STALE_RANGE")
+
+        // Another recipient cannot reuse the range.
+        let bob = await httpCall(server: server, method: "POST", path: "/v1/analyze", body: ["session_id": sid, "range_id": rangeId], recipient: "bob")
+        XCTAssertEqual(bob.status, 410)
+        XCTAssertEqual(errorCode(bob.json), "STALE_RANGE")
+
+        // Derived analysis stays available under the measure-only policy (no raw audio).
+        server.setPolicyMode(.measureOnly)
+        let measureOnly = await httpCall(server: server, method: "POST", path: "/v1/analyze", body: ["session_id": sid, "range_id": rangeId])
+        XCTAssertEqual(measureOnly.status, 200)
     }
 
     // MARK: Expiry & policy

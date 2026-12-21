@@ -37,7 +37,7 @@ mcp_bin = sys.argv[2]
 with open(endpoint_path) as f:
     ep = json.load(f)
 base = "http://%s:%d" % (ep["host"], ep["port"])
-check(ep.get("version") == "0.5", "endpoint.json version 0.5")
+check(ep.get("version") == "0.6", "endpoint.json version 0.6")
 check(len(ep.get("token", "")) >= 40, "endpoint.json carries a per-install token")
 check(ep.get("consentKey") is not None, "endpoint.json has test-mode consent key")
 
@@ -137,17 +137,21 @@ ping = rpc("ping")
 check("result" in ping, "MCP ping answered after notification")
 tools_list = rpc("tools/list")
 tool_names = sorted(t["name"] for t in tools_list["result"]["tools"])
-expected_tools = sorted(["get_capabilities", "get_session", "get_track_detail", "get_midi_notes", "measure_range", "get_audio", "get_spectrogram", "stop_and_clear"])
-check(tool_names == expected_tools, "tools/list has 8 tools: %s" % tool_names)
+expected_tools = sorted(["get_capabilities", "get_session", "get_track_detail", "get_midi_notes", "measure_range", "analyze_range", "get_audio", "get_spectrogram", "stop_and_clear"])
+check(tool_names == expected_tools, "tools/list has 9 tools: %s" % tool_names)
 
 # get_capabilities
 res, capm = tool("get_capabilities")
-check(res.get("isError") is False and capm.get("version") == "0.5", "get_capabilities ok, version 0.5")
+check(res.get("isError") is False and capm.get("version") == "0.6", "get_capabilities ok, version 0.6")
 check(capm.get("state") == "capturing", "get_capabilities state capturing")
 check(capm["audio"]["policy"] == "approval_required" and capm["audio"]["max_duration_ms"] == 8000,
       "audio policy approval_required, max 8000 ms")
 check(capm["measurement"]["max_windows"] == 120 and capm["measurement"]["window_ms"] == 250, "measurement 250 ms x 120")
 check(capm["spectrogram"]["width"] == 1024 and capm["spectrogram"]["height"] == 256, "spectrogram 1024x256")
+check(capm.get("analysis", {}).get("supported") is True and capm["analysis"].get("tool") == "analyze_range" and capm["analysis"].get("requires_approval") is False,
+      "analysis capabilities: analyze_range supported, no approval")
+check(len(capm["analysis"].get("bands", [])) == 8 and capm["analysis"].get("loudness_standard") == "ITU-R BS.1770-4",
+      "analysis capabilities: 8 bands, BS.1770-4 loudness")
 sa = capm["session_adapter"]
 check(sa["daw_session_supported"] is True and sa["daw"] == "reaper" and sa["active_adapter"] == "reaper",
       "DAW session adapter connected: reaper (.rpp project)")
@@ -265,6 +269,39 @@ check(abs(r0[0] - (-3.01)) <= 0.2 and abs(r0[1] - (-9.03)) <= 0.2,
 range_id = meas.get("range_id", "")
 pass_id = meas.get("pass_id", "")
 check(range_id.startswith("r") and pass_id.startswith("p"), "range_id %s / pass_id %s" % (range_id, pass_id))
+
+# analyze_range (v0.6 mix diagnostics — no approval needed)
+res, an = tool("analyze_range", {"session_id": sid, "range_id": range_id})
+check(res.get("isError") is False, "analyze_range ok")
+check(an.get("version") == "0.6" and an.get("range_id") == range_id and an.get("requires_approval") is False,
+      "analyze_range version 0.6 / range_id / requires_approval false")
+al = an["levels"]
+check(abs(al["peak_dbfs"]["L"] - 0.0) <= 0.2 and abs(al["peak_dbfs"]["R"] - (-6.02)) <= 0.2,
+      "analyze levels peak L %.2f / R %.2f dBFS" % (al["peak_dbfs"]["L"], al["peak_dbfs"]["R"]))
+check(abs(al["rms_dbfs"]["overall"] - (-5.05)) <= 0.2 and abs(al["crest_factor_db"] - 5.05) <= 0.2,
+      "analyze levels overall RMS %.2f dBFS, crest %.2f dB" % (al["rms_dbfs"]["overall"], al["crest_factor_db"]))
+check(al["headroom_db"] <= 0.1 and al["clipped_samples"] == 0, "analyze headroom %.2f dB, clipped_samples %s" % (al["headroom_db"], al["clipped_samples"]))
+ast = an["stereo"]
+check(abs(ast["phase_correlation"] - 1.0) <= 0.01 and abs(ast["mono_sum_loss_db"] - (-0.46)) <= 0.1,
+      "analyze stereo correlation %.3f, mono loss %.2f dB" % (ast["phase_correlation"], ast["mono_sum_loss_db"]))
+check(abs(ast["stereo_balance_db"] - 6.02) <= 0.2 and ast["side_mid_ratio_db"] is not None,
+      "analyze stereo balance %.2f dB, side/mid %.2f dB" % (ast["stereo_balance_db"], ast["side_mid_ratio_db"]))
+alu = an["loudness"]
+check(alu["standard"] == "ITU-R BS.1770-4" and abs(alu["integrated_lufs"] - (-2.04)) <= 0.3,
+      "analyze loudness BS.1770-4 integrated %.2f LUFS" % alu["integrated_lufs"])
+check(alu["gating_blocks"] >= 1 and alu["used_blocks"] >= 1, "analyze loudness gating blocks %s used %s" % (alu["gating_blocks"], alu["used_blocks"]))
+asp = an["spectrum"]
+check(asp["dominant_band"] == "mid" and abs(asp["centroid_hz"] - 1000.0) <= 60.0,
+      "analyze spectrum dominant %s, centroid %.1f Hz" % (asp["dominant_band"], asp["centroid_hz"]))
+mid_band = [b for b in asp["bands"] if b["id"] == "mid"][0]
+check(len(asp["bands"]) == 8 and mid_band["share_pct"] > 90.0, "analyze spectrum 8 bands, mid share %.2f%%" % mid_band["share_pct"])
+adyn = an["dynamics"]
+check(adyn["window_count"] == 4 and adyn["silent_windows"] == 0, "analyze dynamics 4 windows, 0 silent")
+check("low_headroom" in an["flags"], "analyze flags include low_headroom: %s" % an["flags"])
+check(isinstance(an.get("summary"), str) and "LUFS" in an["summary"], "analyze summary present")
+res, an_bad = tool("analyze_range", {"session_id": sid})
+check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "BAD_REQUEST",
+      "analyze_range missing range_id -> BAD_REQUEST")
 
 # get_audio -> APPROVAL_PENDING
 res, pend = tool("get_audio", {"session_id": sid, "range_id": range_id})

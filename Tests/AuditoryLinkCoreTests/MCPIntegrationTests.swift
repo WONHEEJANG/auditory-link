@@ -96,7 +96,7 @@ final class MCPEngineUnitTests: XCTestCase {
         XCTAssertEqual(result["isError"] as? Bool, true)
         let sc = result["structuredContent"] as? [String: Any] ?? [:]
         XCTAssertEqual(sc["error_code"] as? String, "APP_NOT_RUNNING")
-        XCTAssertEqual(sc["version"] as? String, "0.5")
+        XCTAssertEqual(sc["version"] as? String, "0.6")
     }
 
     func testUnknownMethodAndNotificationHandling() {
@@ -124,7 +124,7 @@ final class MCPEngineUnitTests: XCTestCase {
             return XCTFail("bad tools/list")
         }
         let names = Set(tools.compactMap { $0["name"] as? String })
-        XCTAssertEqual(names, ["get_capabilities", "get_session", "get_track_detail", "get_midi_notes", "measure_range", "get_audio", "get_spectrogram", "stop_and_clear"])
+        XCTAssertEqual(names, ["get_capabilities", "get_session", "get_track_detail", "get_midi_notes", "measure_range", "analyze_range", "get_audio", "get_spectrogram", "stop_and_clear"])
     }
 }
 
@@ -197,12 +197,12 @@ final class MCPIntegrationTests: XCTestCase {
         // tools/list
         let listResp = call("tools/list")
         let tools = (listResp["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
-        XCTAssertEqual(tools.count, 8)
+        XCTAssertEqual(tools.count, 9)
 
         // get_capabilities
         let cap = callTool("get_capabilities")
         XCTAssertEqual(cap.result["isError"] as? Bool, false)
-        XCTAssertEqual(cap.payload["version"] as? String, "0.5")
+        XCTAssertEqual(cap.payload["version"] as? String, "0.6")
         XCTAssertEqual(cap.payload["state"] as? String, "capturing")
         let audioCap = cap.payload["audio"] as? [String: Any] ?? [:]
         XCTAssertEqual(audioCap["policy"] as? String, "approval_required")
@@ -271,6 +271,30 @@ final class MCPIntegrationTests: XCTestCase {
         let pngData = Data(base64Encoded: specContent[1]["data"] as? String ?? "")
         XCTAssertEqual(pngDimensions(pngData ?? Data())?.width, 1024)
         XCTAssertEqual(pngDimensions(pngData ?? Data())?.height, 256)
+
+        // v0.6 analyze_range → derived mix diagnostics, no approval needed
+        let analysis = callTool("analyze_range", ["session_id": sid, "range_id": rangeId])
+        XCTAssertEqual(analysis.result["isError"] as? Bool, false, "\(analysis.payload)")
+        XCTAssertEqual(analysis.payload["version"] as? String, "0.6")
+        XCTAssertEqual(analysis.payload["range_id"] as? String, rangeId)
+        XCTAssertEqual(analysis.payload["requires_approval"] as? Bool, false)
+        let aLevels = analysis.payload["levels"] as? [String: Any] ?? [:]
+        let aPeak = aLevels["peak_dbfs"] as? [String: Any] ?? [:]
+        XCTAssertEqual((aPeak["L"] as? NSNumber)?.doubleValue ?? 99, 0.0, accuracy: 0.2)
+        XCTAssertEqual((aPeak["R"] as? NSNumber)?.doubleValue ?? 99, -6.02, accuracy: 0.2)
+        let aStereo = analysis.payload["stereo"] as? [String: Any] ?? [:]
+        XCTAssertEqual((aStereo["phase_correlation"] as? NSNumber)?.doubleValue ?? 9, 1.0, accuracy: 0.01)
+        let aLoud = analysis.payload["loudness"] as? [String: Any] ?? [:]
+        XCTAssertEqual((aLoud["integrated_lufs"] as? NSNumber)?.doubleValue ?? 99, -2.04, accuracy: 0.3)
+        let aSpectrum = analysis.payload["spectrum"] as? [String: Any] ?? [:]
+        XCTAssertEqual(aSpectrum["dominant_band"] as? String, "mid")
+        let aFlags = analysis.payload["flags"] as? [String] ?? []
+        XCTAssertTrue(aFlags.contains("clipping_detected") || aFlags.contains("low_headroom"))
+
+        // analyze_range argument validation
+        let analyzeBad = callTool("analyze_range", ["session_id": sid])
+        XCTAssertEqual(analyzeBad.result["isError"] as? Bool, true)
+        XCTAssertEqual((analyzeBad.result["structuredContent"] as? [String: Any])?["error_code"] as? String, "BAD_REQUEST")
 
         // single use: second get_audio asks again
         let again = callTool("get_audio", ["session_id": sid, "range_id": rangeId])
