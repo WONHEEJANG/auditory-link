@@ -1,9 +1,21 @@
-# Auditory Link v0.5
+# Auditory Link v0.6
 
-**한 번 켜면, 기존 AI가 DAW 소리와 세션 데이터를 받는다.** macOS 메뉴 막대 앱이 DAW에서 재생 중인 출력 소리를 최근 30초간 메모리에만 보관해 측정값·스펙트로그램·(매회 승인된) 원음을 로컬 MCP로 전달하고, v0.4부터는 **REAPER·Ableton Live·Logic Pro·Pro Tools(PTSL) 프로젝트의 세션 전체 데이터**(템포·박자표·플레이헤드·선택·루프·마커/로케이터·마스터 버스·전체 트랙·라우팅·플러그인 체인/파라미터·센드·클립·MIDI 노트·오토메이션)를 에이전트에게 읽기 전용으로 제공합니다.
+**한 번 켜면, 기존 AI가 DAW 소리와 세션 데이터를 받는다.** macOS 메뉴 막대 앱이 DAW에서 재생 중인 출력 소리를 최근 30초간 메모리에만 보관해 측정값·**믹스 진단**·스펙트로그램·(매회 승인된) 원음을 로컬 MCP로 전달하고, v0.4부터는 **REAPER·Ableton Live·Logic Pro·Pro Tools(PTSL) 프로젝트의 세션 전체 데이터**(템포·박자표·플레이헤드·선택·루프·마커/로케이터·마스터 버스·전체 트랙·라우팅·플러그인 체인/파라미터·센드·클립·MIDI 노트·오토메이션)를 에이전트에게 읽기 전용으로 제공합니다.
 
-> 상태: **v0.5** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.5 변경점은 아래 [v0.5 변경점](#v05-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §12, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
+> 상태: **v0.6** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.6 변경점은 아래 [v0.6 변경점](#v06-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §13, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md). 최신 릴리스: [v0.5.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.5.0) (v0.6은 CI 검수 후 릴리스).
 > 원 PRD: `Auditory Link PRD v1.0` → 변경점은 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md).
+
+## v0.6 변경점 (2026-12-21)
+
+- **믹스 진단 툴 `analyze_range`** (MCP 툴 8개 → **9개**): `measure_range`의 `range_id`로 같은 구간을 진단한다(파생 측정 — 원음 아님, 승인 불요, `measure_only` 정책에서도 허용).
+  - `levels`: 채널별 `peak_dbfs`·`rms_dbfs`(+`overall`)·`crest_factor_db`·`headroom_db`·`clipped_samples`(｜x｜ ≥ 1.0)·`dc_offset`
+  - `dynamics`: 250 ms 창별 `rms_dbfs_min/max`·`rms_range_db`·`silent_windows`
+  - `stereo`: `phase_correlation`(−1..1)·`mono_sum_loss_db`·`stereo_balance_db`·`side_mid_ratio_db`
+  - `loudness`: **ITU-R BS.1770-4** K-weighting·48 kHz 바이쿼드 → 400 ms 블록(75 % 오버랩)·−70 LUFS 절대 게이트·−10 LU 상대 게이트 → `integrated_lufs`·`momentary_max_lufs`
+  - `spectrum`: Hann 2048점 FFT → 8밴드(`sub 20–60`, `bass 60–250`, `low_mid 250–500`, `mid 500–2000`, `high_mid 2000–4000`, `presence 4000–6000`, `brilliance 6000–12000`, `air 12000–20000` Hz) `energy_dbfs`·`share_pct` + `centroid_hz`·`dominant_band`
+  - `flags`: `clipping_detected`·`low_headroom`·`negative_phase_correlation`·`low_phase_correlation`·`dc_offset`·`stereo_imbalance`·`silent_range`(임계값 조건만, 원인 추정 없음), `warnings`, `summary`, `method`
+- HTTP `POST /v1/analyze`, `get_capabilities.analysis` 추가. 프로토콜 `0.6`, MCP 서버 `0.6.0`, 앱 번들 `0.6.0`. 기존 툴·오류 코드·안전 계약 불변.
+- **v0.5 실기 검증 완료**: 맥북(MacBook Air, macOS 27.2.1)에서 Core Audio 캡처 → `measure_range` → `get_spectrogram` → 승인 창 「한 번 허용」→ `get_audio` 200 WAV(192,044 B, `sha256_match:true`)까지 확인, Logic Pro 13.0.1 실사용 프로젝트(`Nacre.logicx`) 파싱 확인. 상세 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) §6.1.
 
 ## v0.5 변경점 (2026-12-21)
 
@@ -52,14 +64,14 @@
 │        │ 48 kHz 스테레오(float32) · 48k 외 출력은 선형 리샘플 후 resampled=true 표기               │
 │        ▼                                                                                          │
 │  SessionEngine ── 30초 링 버퍼(메모리 전용, 재생 중 프레임만) ── 재생 회차(pass) · range_id           │
-│        │ 250 ms 창 피크/RMS dBFS · 16-bit PCM WAV 인코더 · 1024×256 스펙트로그램 PNG · 감사 로그     │
+│        │ 250 ms 창 피크/RMS dBFS · 믹스 진단(analyze_range) · WAV 인코더 · 1024×256 PNG · 감사 로그   │
 │        ▼                                                                                          │
 │  127.0.0.1:<random> HTTP API (Bearer per-install token, endpoint.json 0600)                       │
-│  /v1/capabilities /v1/session /v1/track /v1/midi /v1/measure /v1/audio /v1/spectrogram /v1/stop  │
+│  /v1/capabilities /v1/session /v1/track /v1/midi /v1/measure /v1/analyze /v1/audio /v1/spectrogram /v1/stop │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
                                     ▲ Authorization: Bearer <token> (0600 파일)
 ┌───────────────────────────────┐   │
-│  auditory-link-mcp (stdio)    │───┘   MCP JSON-RPC 2.0 · 툴 8개
+│  auditory-link-mcp (stdio)    │───┘   MCP JSON-RPC 2.0 · 툴 9개
 │  Claude Desktop · Codex ·     │
 │  ChatGPT 데스크탑 등           │
 └───────────────────────────────┘
@@ -90,7 +102,7 @@
 ```bash
 swift build                 # 전 타겟 디버그 빌드
 swift test                  # 단위 + HTTP + MCP 통합 테스트 (XCTest)
-bash scripts/make-app.sh    # dist/AuditoryLink.app (+ dist/AuditoryLink-0.5.0-macOS.zip) 생성, ad-hoc 서명
+bash scripts/make-app.sh    # dist/AuditoryLink.app (+ dist/AuditoryLink-0.6.0-macOS.zip) 생성, ad-hoc 서명
 open dist/AuditoryLink.app
 ```
 
@@ -135,7 +147,7 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 **ChatGPT 데스크탑 / 기타 MCP 클라이언트** — stdio 명령 `auditory-link-mcp`(절대경로)을 등록하면 됩니다.
 `AUDITORY_LINK_ENDPOINT`로 `endpoint.json` 경로를 바꿀 수 있고, `AUDITORY_LINK_RECIPIENT`는 승인 창·감사 로그에 표시되는 수신처 별칭입니다.
 
-## MCP 툴 (8개)
+## MCP 툴 (9개)
 
 | 툴 | 입력 | 반환 |
 |---|---|---|
@@ -144,6 +156,7 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 | `get_track_detail` | `track_id` \| `track_index` \| `track_name`, `include_notes?`, `note_limit?`, `clip_id?`, `start_beat?`, `end_beat?`, `max_automation_points?` | 한 트랙의 전체 `plugins[]`(제조사·포맷·바이패스·파라미터 값/범위), `sends[]`, `clips[]`, 오토메이션 레인(요약+`points[]` 커브), `include_notes=true`이면 `notes_columns`·`notes[]`(5원소 배열) |
 | `get_midi_notes` | `track_id` \| `track_index` \| `track_name`, `clip_id?`, `start_beat?`, `end_beat?`, `offset?`, `limit?` | `notes:[[pitch,velocity,startBeat,durationBeats,channel],…]`, `columns`, `total_notes`, `matched_notes`, `returned`, `has_more`, `next_offset` — 박은 타임라인 기준, 채널 1부터 |
 | `measure_range` | `session_id`, `duration_ms`(250~30000, 250 배수, 최대 120창) | `range_id`, `pass_id`, `time_base:"range_start"`, `window_ms:250`, `windows[{start_ms, rms_dbfs[L,R], peak_dbfs[L,R], silent}]` (완전 무음은 `null`) |
+| `analyze_range` | `session_id`, `range_id` | **믹스 진단**(파생 측정, 승인 불요): `levels`(peak/rms dBFS·crest·headroom·clipped_samples·dc_offset), `dynamics`, `stereo`(phase_correlation·mono_sum_loss_db·stereo_balance_db·side_mid_ratio_db), `loudness`(BS.1770-4 `integrated_lufs`·`momentary_max_lufs`), `spectrum`(8밴드 `energy_dbfs`·`share_pct`·`centroid_hz`·`dominant_band`), `flags`, `warnings`, `summary`, `method` |
 | `get_audio` | `session_id`, `range_id`, `duration_ms?`(≤8000, 기본 `min(4000, 구간)`) | **MCP `audio`**(`audio/wav`, 48 kHz 16-bit PCM 스테레오) + 메타(표본화율·채널 순서·프레임 수·sha256·approval_id). 승인 전에는 `APPROVAL_PENDING` |
 | `get_spectrogram` | `session_id`, `range_id` | **MCP `image`**(`image/png`, 1024×256, 로그 주파수 30 Hz~24 kHz, −96~0 dBFS, 모노 합산). 원음이 아닌 파생 시각화라 승인 불요 |
 | `stop_and_clear` | — | 수집 중지, 30초 버퍼·모든 `range_id`·대기 중 승인 삭제. 재개는 사용자가 메뉴에서 |
@@ -197,12 +210,13 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 | `POST /v1/track` | `{track_id\|track_index\|track_name, include_notes?, note_limit?, clip_id?, start_beat?, end_beat?, max_automation_points?}` | 트랙 상세(플러그인·파라미터·센드·클립·오토메이션·MIDI 노트) |
 | `POST /v1/midi` | `{track_id\|track_index\|track_name, clip_id?, start_beat?, end_beat?, offset?, limit?}` | MIDI 노트 배열·페이징 |
 | `POST /v1/measure` | `{session_id, duration_ms}` | 측정 + `range_id` 발급 |
+| `POST /v1/analyze` | `{session_id, range_id}` | 믹스 진단(레벨·스테레오·LUFS·8밴드 스펙트럼·플래그, 승인 불요) |
 | `POST /v1/audio` | `{session_id, range_id, duration_ms?}` | 승인된 원음 WAV JSON(base64 포함) |
 | `POST /v1/spectrogram` | `{session_id, range_id}` | 스펙트로그램 PNG JSON(base64 포함) |
 | `POST /v1/stop` | `{}` | 중지 및 지우기 |
 | `POST /v1/consent/respond` | `{approval_id, decision:"allow"\|"deny"}` | **앱 내부 전용**: 헤더 `X-AuditoryLink-Consent-Key`(메모리에만 존재) 필요. 테스트 모드에서만 `endpoint.json`에 키가 노출됨 |
 
-모든 응답에 `version:"0.3"`과 `request_id`(요청 헤더 `X-AuditoryLink-Request-Id`를 그대로 echo, 없으면 생성)가 들어갑니다. 수신처 별칭은 `X-AuditoryLink-Recipient` 헤더로 전달하며, `range_id`는 만든 수신처만 쓸 수 있습니다.
+모든 응답에 `version:"0.6"`과 `request_id`(요청 헤더 `X-AuditoryLink-Request-Id`를 그대로 echo, 없으면 생성)가 들어갑니다. 수신처 별칭은 `X-AuditoryLink-Recipient` 헤더로 전달하며, `range_id`는 만든 수신처만 쓸 수 있습니다.
 
 ## 보안 모델 (v0.4에서 지키는 것)
 
@@ -230,8 +244,8 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 - **수신처 토큰 분리 없음**: 토큰은 설치 단위 1개이며, 수신처 구분은 헤더 별칭 기준입니다(수신처별 토큰·등록 UI는 v0.2).
 - **App Sandbox 미적용**, Core Audio 콜백에서 배열 할당(실시간 오디오 스레드 최적화는 v0.2).
 - **스펙트로그램은 원음 승인 없이 제공**(파생 시각화, 모노 합산 0.5L+0.5R). 민감 정책에서는 별도 차단이 필요할 수 있습니다.
-- **Live 검증 범위**: 단위·HTTP·MCP 통합 테스트와 합성 WAV 헤드리스 E2E로 CI에서 검증합니다. 실기는 2026-12-20 원희 님 MacBook Air(macOS 27.2.1, CRD 원격)에서 **Core Audio 시스템 출력 탭 실제 캡처 → `measure_range` 이론값 일치(peak [0.0, −6.02] dBFS, RMS [−3.01, −9.03] dBFS) → `APPROVAL_PENDING` → 승인 창 표시 → 30초 만료**까지 확인했습니다. 승인 창 버튼에 대한 원격 클릭이 반응하지 않아 **승인 후 `get_audio` 반환과 라이브 `get_spectrogram`은 미검증**입니다(합성 E2E에서는 통과). 항목별 상태표와 남은 확인 절차는 [`docs/VERIFICATION.md`](docs/VERIFICATION.md).
-- **v0.4 DAW 라이브 검증 없음**: 어댑터는 실제 포맷 픽스처·가짜 브리지로만 검증했고 실제 DAW 세션에 연결한 실기 검증은 다음 단계입니다.
+- **Live 검증 범위**: 단위·HTTP·MCP 통합 테스트와 합성 WAV 헤드리스 E2E로 CI에서 검증합니다. **v0.5 실기(2026-12-21, MacBook Air macOS 27.2.1, CRD 원격)**: Core Audio 시스템 출력 캡처(`capturing`, 48 kHz, 리샘플 없음) → `measure_range` 이론값 일치(peak [0.0, −6.02] dBFS, RMS [−3.0, −9.0] dBFS) → `get_spectrogram` PNG 1024×256 → 승인 창 표시 → 원격에서 「한 번 허용」 클릭 → `get_audio` 200 OK WAV 192,044 B·48,000 frames·`sha256_match:true` → Logic 어댑터로 실제 `Nacre.logicx`(Logic Pro 13.0.1, 76 BPM·4/4·48 kHz·8트랙) 파싱 확인. REAPER·Ableton·Pro Tools는 맥에 미설치라 라이브 연결 미검증(픽스처·가짜 전송 검증). 상세 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) §6.1.
+- **v0.4 DAW 라이브 검증 없음**: 어댑터는 실제 포맷 픽스처·가짜 브리지로만 검증했고 실제 REAPER/Ableton/Pro Tools 세션에 연결한 실기 검증은 다음 단계입니다(Logic은 v0.5 실기 확인).
 
 ## 테스트 · CI (2026-12-21 — v0.4)
 
@@ -250,7 +264,7 @@ bash scripts/bench-selftest.sh
 ## 디렉터리
 
 ```
-Sources/AuditoryLinkCore/   라이브러리: RingBuffer · Analyzer · WAVCodec · Spectrogram · SessionEngine · Policy · RecipientRegistry · AuditLog · Endpoint · LocalHTTPServer · AuditoryLinkServer · MCPEngine · DAWSession · DAWModels · DAWReaper · DAWAbleton · DAWLogic · DAWPTSL · DAWTransports · DAWManager
+Sources/AuditoryLinkCore/   라이브러리: RingBuffer · Analyzer · MixAnalyzer · WAVCodec · Spectrogram · SessionEngine · Policy · RecipientRegistry · AuditLog · Endpoint · LocalHTTPServer · AuditoryLinkServer · MCPEngine · DAWSession · DAWModels · DAWReaper · DAWAbleton · DAWLogic · DAWPTSL · DAWTransports · DAWManager
 Sources/AuditoryLinkApp/    메뉴 막대 앱(SwiftUI MenuBarExtra) · CoreAudioTapEngine · ConsentWindow · SyntheticFeeder · HeadlessRunner
 Sources/auditory-link-mcp/  stdio MCP 서버 실행 파일
 Tests/AuditoryLinkCoreTests/ XCTest 단위·통합 테스트
@@ -261,11 +275,12 @@ mcp/                        Claude Desktop · Codex 설정 예시
 
 ## 로드맵
 
-- **v0.4 (완료)**: 리치 DAW 세션 스키마, `get_track_detail`/`get_midi_notes`, REAPER `.rpp`+Web Remote, Ableton `.als`+AbletonOSC, Logic `.logicx` plist+프로세스 감지, Pro Tools PTSL 매핑·진단, 자동 감지 매니저, 헤드리스 E2E `.rpp` 픽스처.
-- **v0.5 (다음 후보)**: 실제 REAPER/Ableton/Logic/Pro Tools 세션 라이브 검증, Logic `ProjectData` 바이너리 부분 파싱, AbletonOSC 트랙 디바이스/클립 라이브 조회, 우측 클릭 승인 창 실기 재검증, Developer ID 서명 + 공증 DMG, 미터 플러그인(Auditory Cortex 3층), 팀 정책 배포·감사 내보내기, Windows(WASAPI loopback).
+- **v0.5 (완료·릴리스 v0.5.0)**: REAPER 템포 맵, Ableton `.als` 추가 필드, Logic 미디어/SMF 요약, 메뉴막대 수신처 편집, 맥북 실기 검증(승인→WAV·스펙트로그램·Logic 실프로젝트).
+- **v0.6 (이번 사이클)**: `analyze_range` 믹스 진단(레벨·스테레오·BS.1770 LUFS·8밴드 스펙트럼·플래그).
+- **다음 후보**: 메뉴막대 온보딩(원클릭 MCP 설정 복사·자가 진단), 실제 REAPER/Ableton/Pro Tools 세션 라이브 검증, Logic `ProjectData` 부분 파싱, Developer ID 서명 + 공증 DMG, 미터 플러그인(Auditory Cortex 3층), 팀 정책 배포·감사 내보내기, Windows(WASAPI loopback).
 
 ## English summary
 
-Auditory Link is a macOS 14.2+ menu bar app plus a local stdio MCP server. It taps system audio output with Core Audio process taps (never the microphone), keeps only the last 30 s of 48 kHz stereo audio in memory, and exposes **eight MCP tools** to existing AI agents: `get_capabilities`, `get_session` (summary/full + track_ids), `get_track_detail`, `get_midi_notes`, `measure_range` (250 ms peak/RMS dBFS windows with `range_id`), `get_audio` (48 kHz 16-bit PCM WAV as MCP `audio`, one-time user approval required for every transfer, 30 s TTL, default deny, 4 s default / 8 s max, 60 s re-prompt cooldown), `get_spectrogram` (1024×256 log-frequency PNG as MCP `image`, derived visualisation without approval), and `stop_and_clear`. **v0.4** adds a rich read-only DAW session model (tempo, time signature, sample rate, playhead, selection, loop, markers/regions/locators, master bus volume/peak/plugin chain, tracks with id/index/name/type/mute/solo/arm/volume dB/pan/color/routing, insert FX chains with parameters, sends, clips, automation lanes and MIDI notes as `[pitch, velocity, startBeat, durationBeats, channel]`) with real adapters: REAPER `.rpp` full parser + Web Remote HTTP live state, Ableton `.als` (gzip XML) parser + AbletonOSC UDP client, Logic Pro `.logicx` bundle plists + running-process/open-project detection, Pro Tools PTSL command/response mapping with a local JSON bridge and diagnostics, plus an auto-detection manager configured by `AUDITORY_LINK_DAW_*` env vars or `daw.json`. Without a connected adapter, `get_session` keeps the legacy alias-only `Main Mix` fallback. The loopback HTTP API is protected by a per-install bearer token stored in a 0600 `endpoint.json`; ranges are bound to recipient, session and playback pass; audit logs keep only metadata for 7 days (never notes, paths or audio). Raw audio still requires one-time user approval per transfer. v0.2 added a recipient registry with optional default-deny (403 `RECIPIENT_NOT_REGISTERED`), state-reflecting menu bar icon, richer consent window, and the QA-07 latency benchmark; v0.3 fixed consent-window input reliability and added the 60 s cooldown, case-insensitive aliases, fail-closed recipient config and audit-log size cap. Real DAW sessions were not live-tested in v0.4 — verification uses real-format `.rpp`/gzip `.als`/`.logicx` plist fixtures, fake HTTP/UDP/PTSL transports, and a headless synthetic-WAV end-to-end self-test that CI runs on macOS (105 XCTests).
+Auditory Link is a macOS 14.2+ menu bar app plus a local stdio MCP server. It taps system audio output with Core Audio process taps (never the microphone), keeps only the last 30 s of 48 kHz stereo audio in memory, and exposes **nine MCP tools** to existing AI agents: `get_capabilities`, `get_session` (summary/full + track_ids), `get_track_detail`, `get_midi_notes`, `measure_range` (250 ms peak/RMS dBFS windows with `range_id`), `analyze_range` (v0.6 derived mix diagnostics, no approval: sample peak/RMS/crest/headroom/clipping/DC offset, 250 ms dynamics range, stereo phase correlation, mono-sum loss, L/R balance, side/mid ratio, ITU-R BS.1770-4 integrated and momentary LUFS, 8-band spectral balance with centroid and dominant band, and deterministic flags), `get_audio` (48 kHz 16-bit PCM WAV as MCP `audio`, one-time user approval required for every transfer, 30 s TTL, default deny, 4 s default / 8 s max, 60 s re-prompt cooldown), `get_spectrogram` (1024×256 log-frequency PNG as MCP `image`, derived visualisation without approval), and `stop_and_clear`. **v0.4** adds a rich read-only DAW session model (tempo, time signature, sample rate, playhead, selection, loop, markers/regions/locators, master bus volume/peak/plugin chain, tracks with id/index/name/type/mute/solo/arm/volume dB/pan/color/routing, insert FX chains with parameters, sends, clips, automation lanes and MIDI notes as `[pitch, velocity, startBeat, durationBeats, channel]`) with real adapters: REAPER `.rpp` full parser + Web Remote HTTP live state, Ableton `.als` (gzip XML) parser + AbletonOSC UDP client, Logic Pro `.logicx` bundle plists + running-process/open-project detection, Pro Tools PTSL command/response mapping with a local JSON bridge and diagnostics, plus an auto-detection manager configured by `AUDITORY_LINK_DAW_*` env vars or `daw.json`. Without a connected adapter, `get_session` keeps the legacy alias-only `Main Mix` fallback. The loopback HTTP API is protected by a per-install bearer token stored in a 0600 `endpoint.json`; ranges are bound to recipient, session and playback pass; audit logs keep only metadata for 7 days (never notes, paths or audio). Raw audio still requires one-time user approval per transfer. v0.2 added a recipient registry with optional default-deny (403 `RECIPIENT_NOT_REGISTERED`), state-reflecting menu bar icon, richer consent window, and the QA-07 latency benchmark; v0.3 fixed consent-window input reliability and added the 60 s cooldown, case-insensitive aliases, fail-closed recipient config and audit-log size cap. Real DAW sessions were not live-tested in v0.4 — verification uses real-format `.rpp`/gzip `.als`/`.logicx` plist fixtures, fake HTTP/UDP/PTSL transports, and a headless synthetic-WAV end-to-end self-test that CI runs on macOS. v0.5/v0.6 were live-verified on a MacBook Air (macOS 27.2.1): Core Audio system-output capture, `measure_range`, `get_spectrogram`, one-time approval → `get_audio` WAV (sha256 match), and Logic Pro 13.0.1 `.logicx` parsing.
 
 Build: `swift build && swift test && bash scripts/make-app.sh`. License: MIT.

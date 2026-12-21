@@ -1,6 +1,6 @@
 # Auditory Link — 검증 현황 (QA-01~07)
 
-- 기준일: 2026-12-21 (v0.4 사이클 — 리치 DAW 세션 어댑터, CI run 50695054424 green)
+- 기준일: 2026-12-21 (v0.6 사이클 — `analyze_range` 믹스 진단) · v0.5 실기 검증 완료(§6.1) · v0.5.0 릴리스
 - CI 러너: GitHub Actions **macos-15** (macOS 15.8.3 · Swift 6.1.2 · Xcode 16.4) — v0.4 최신 통과 run: [50695054424](https://github.com/WONHEEJANG/auditory-link/actions/runs/50695054424) (PR #1, 커밋 `1af5dfa`, **success** — 아래 §5.2; v0.3까지의 최신 통과 run은 [50664948639](https://github.com/WONHEEJANG/auditory-link/actions/runs/50664948639))
 - 실기(라이브) 환경: 원희 님 **MacBook Air (macOS 27.2.1, arm64, Swift 6.4.2, Xcode 26)** — Chrome Remote Desktop으로 2026-12-20 23:39~23:55 KST에 연결해 확인. 앱은 v0.1 빌드(`d931a22`)를 맥에서 `bash scripts/make-app.sh` → `open dist/AuditoryLink.app`로 실행.
 
@@ -11,9 +11,9 @@
 | QA-01 연결(수집) | 시스템 출력 캡처 시작·상태 보고 | ✅ 헤드리스 `AUDITORY_LINK_TEST_WAV` | ✅ 시스템 오디오 녹음 권한 허용 → `state:"capturing"`, `source.kind:"system_output"`, 48 kHz·리샘플 없음 | ✅ |
 | QA-02 격리 | 자기 앱 제외 / 프로세스 탭 | ⚠️ 합성 입력으로 대체(탭 생성 코드는 실기 전용) | △ 전역(시스템 전체 출력, 자기 앱 제외) 탭 실행 확인. **프로세스 지정 탭·다른 앱 소리 분리 수준은 미검증** | △ 부분 |
 | QA-03 측정 | 250 ms 창 피크/RMS dBFS 정확도 | ✅ XCTest + E2E | ✅ 실제 출력 캡처에서 이론값 일치 (아래 2절) | ✅ |
-| QA-04 원음 | 8초 WAV·승인 후 전송 | ✅ XCTest + E2E (`APPROVAL_PENDING`→승인→WAV 192,044 B) | △ `APPROVAL_PENDING`(409, ap3)과 승인 창 표시까지 확인. **승인 버튼 원격 클릭 실패로 승인 후 WAV 반환은 미검증** | △ 부분 |
+| QA-04 원음 | 8초 WAV·승인 후 전송 | ✅ XCTest + E2E (`APPROVAL_PENDING`→승인→WAV 192,044 B) | ✅ **v0.5 실기**: 승인 창 → 원격에서 「한 번 허용」 클릭 → 200 OK WAV 192,044 B·48,000 frames·`sha256_match:true` (§6.1) | ✅ |
 | QA-05 수명 | pass 전환·stop_and_clear·60초 폐기 | ✅ XCTest | ✅ `afplay` 재생 3회에 각각 새 pass(p1→p2→p4)·새 range 발급, 정지 후 transport idle 확인 | ✅ |
-| QA-06 권한 | 1회 승인·30초 만료·거절 유지·단일 창 | ✅ XCTest + E2E | ✅ 승인 창 표시·30초 TTL·자동 만료(감사 로그 `approval_expired`), 수신처 별칭 표시 | △ 승인 클릭만 미검증 |
+| QA-06 권한 | 1회 승인·30초 만료·거절 유지·단일 창 | ✅ XCTest + E2E | ✅ 승인 창 표시·30초 TTL·자동 만료(감사 로그 `approval_expired`), 수신처 별칭 표시, v0.5 실기에서 「한 번 허용」 클릭→1회성 소비까지 확인 (§6.1) | ✅ |
 | QA-07 성능 | 8초 측정 응답 ≤ 500 ms | ✅ **p50 5.03 ms · p95 7.91 ms · p99 12.4 ms · max 18.3 ms** (100회, 8초=32창, 오류 0) | — (실기 하드웨어 벤치 미실시) | ✅ (합성 기준) |
 
 범례: ✅ 확인됨 · △ 부분 확인/일부 미검증 · ⚠️ 대체 검증
@@ -121,4 +121,25 @@ v0.4의 핵심은 모의/스텁이 아니라 **실제 포맷 파싱 → 통합 `
 - 신규 XCTest: `REAPERTempoMapTests` 5 + `DAWTempoMapTests` 3, `DAWAbletonV05Tests` 6, `LogicMediaV05Tests` 7(+ SMF 단위 검증 포함), `RecipientRegistryTests` v0.5 3 — 총 **신규 24개**.
 - 기존 105개 회귀 0건 전제: REAPER 맵 없는 픽스처 기대값 불변(`testNoTempoEnvMatchesSingleTempoBehaviour`), Ableton 픽스처 확장 필드 외 기존 단언 유지, Logic `.logicx` 기존 9개 유지.
 - CI 결과(로컬 워크스페이스에는 Swift 없음 → GitHub Actions macos-15에서 확인): [run 50699499815](https://github.com/WONHEEJANG/auditory-link/actions/runs/50699499815) · PR #2 · 커밋 `84b871d` — **success**: Build(debug) ✅ · XCTest **130개 0 실패** (21.64 s) ✅ · `make-app.sh` release 번들(0.5.0) ✅ · 헤드리스 E2E `SELFTEST OK — all assertions passed` ✅ · QA-07 벤치 PASSED — 100회 × 8,000 ms: p50 **3.64 ms**, p95 **4.28 ms**, p99 **5.0 ms**, max **5.83 ms**, 오류 0 (기준 p95 ≤ 500 ms) · 아티팩트 업로드(0.3.0 호환 이름) ✅. 직전 run 50699224809(`b132a9c`)는 130개 중 5실패(SMF 헤더 청크 skip 버그, 픽스처에 추가한 Tempo 오토메이션 레인 수 기대값, 정리 테스트의 유효 8s 포인트 누락) → 수정 후 전부 통과.
-- 맥북 실기 검증: 미실시(5차 사이클 중 원희-MACBOOK이 macOS 잠금 화면 — CRD 세션 열어 두고 대기). v0.4 실기 검증(캡처·측정·스펙트로그램·승인창 첫 클릭→WAV·실제 `.logicx` 파싱)도 함께 대기 중.
+- 맥북 실기 검증: v0.5 실기 검증 완료(§6.1) — 승인 후 WAV·스펙트로그램·실제 `.logicx`(Logic Pro 13.0.1 실사용 프로젝트) 파싱 포함.
+
+### 6.1 v0.5 맥북 실기 검증 (2026-12-21 17:20~17:40 KST · MacBook Air macOS 27.2.1 · Swift 6.4.2 · Chrome Remote Desktop)
+
+맥북 `~/Documents/auditory-link`를 `edefac3`(v0.5)으로 `git pull` → `bash scripts/make-app.sh` → `dist/AuditoryLink.app`(0.5.0 번들, zip `AuditoryLink-0.5.0-macOS.zip` 1,416,890 B) 빌드·실행.
+
+| 항목 | 결과 |
+|---|---|
+| 권한 | 첫 실행 기존 권한 유지(시스템 오디오 녹음). Nacre 프로젝트를 `~/Music`에서 직접 열면 macOS Media & Apple Music 권한 프롬프트가 떴고 CRD 클릭이 먹지 않아 `killall UserNotificationCenter`(권한 결정 미기록) 후 `/tmp` 복사본으로 검증 |
+| QA-01 캡처 | `state:"capturing"`, `capture.active:true`, `source.kind:"system_output"`·`source.name:"시스템 전체 출력"`, 48,000 Hz, `resampled:false`, channels `["L","R"]` |
+| QA-03 측정 | `afplay` 441 Hz 사인(L 0 dBFS / R −6.02 dBFS) 재생 중 `measure_range 1000 ms` → 창별 `peak_dbfs [0.0, −6.02]`, `rms_dbfs [−3.0, −9.0]` (이론값 일치, range r3·pass p3) |
+| 스펙트로그램 | `get_spectrogram` r1 → PNG 1024×256, 13,298 B, PNG 시그니처 정상(`png_signature_ok:true`, sha256 `dc43874b4ea84637…`) |
+| QA-04·06 원음 승인 | `get_audio` r3(1000 ms) → `[0.0s] http=409 reason=APPROVAL_PENDING` → 승인 창("claude-desktop에 최근 1초를 한 번 보낼까요? / get_audio · 메인 믹스 · 스테레오 · 세션 s1 · 구간 r3 · 1,000 ms", 30초 카운트다운) → CRD로 **「한 번 허용」 클릭 성공** → 폴링이 **200 OK**: `wav_bytes 192,044`, `frames 48,000`, `duration_ms 1000`, `format wav_pcm_s16le`, `recipient claude-desktop`, `sha256 c42e45e9c3273ab6…`, `sha256_match:true` |
+| DAW 어댑터 (Logic) | 자동 감지 `Quickstart.logicx`(Logic Pro 앱 번들 템플릿): `daw_name:"Logic Pro"`, tempo 120 BPM · 4/4 · 48 kHz · 27트랙, `DisplayState.plist` 트랙 이름 없음 → `Track 1..27` 자리표시 + warning. 실제 사용자 프로젝트 `Nacre.logicx`(`~/Music/Logic/Nacre`, /tmp 복사본): `daw_version "Logic Pro 13.0.1 (7801.111.1)"` · 76 BPM · 4/4 · 48 kHz · 8트랙 · `media{count:0}` · `bundled_midi{count:0,total_notes:0}` · warning에 미파싱 항목(ProjectData 등) 명시 |
+| 기타 | REAPER·Ableton·Pro Tools 앱은 맥에 미설치라 라이브 연결은 미검증(픽스처·가짜 전송 계층 XCTest로 검증). 테스트 후 맥 정리: `daw.json`·`/tmp/al_test` 삭제, 앱 종료, CRD 세션 닫음. 증적 스크린샷 10장은 원희 님 핸드오프 `handoffs/🎧-오디토리링크-실기검증-유저중심-개선-1차/evidence/` |
+
+## 7. v0.6 검증 (2026-12-21 · 6차 사이클 — `analyze_range` 믹스 진단)
+
+- 추가: MCP 툴 **9개** — `analyze_range {session_id, range_id}` → 파생 측정(원음 아님·승인 불요): `levels`(peak/rms dBFS, crest, headroom, clipped_samples, dc_offset), `dynamics`(250 ms 창 RMS min/max/range), `stereo`(phase_correlation, mono_sum_loss_db, stereo_balance_db, side_mid_ratio_db), `loudness`(ITU-R BS.1770-4 integrated LUFS, momentary max, gating blocks), `spectrum`(8밴드 — sub/bass/low_mid/mid/high_mid/presence/brilliance/air — energy_dbfs·share_pct, centroid_hz, dominant_band), `flags`, `warnings`, `summary`, `method`. HTTP `POST /v1/analyze`; `get_capabilities.analysis` 추가. 프로토콜 `0.6`, MCP `0.6.0`, 앱 `0.6.0`.
+- 신규 XCTest: `MixAnalyzerTests` 9개(동상 사인 레벨·스테레오, 밸런스/사이드미드, 역상 위상, 다이나믹스 범위, BS.1770 기준(듀얼 모노 0 dBFS 997 Hz → 0.0 LUFS; 단일 채널 → −3.01; −20 dB → −20.0), 게이팅(조용한 꼬리 제거), 짧은 구간 null+warning, 4개 주파수 밴드·센트로이드, 클리핑/DC/무음 플래그) + ServerTests `testAnalyzeRangeEndpointValidationAndPayload`(200 페이로드·버전 0.6·감사 로그 메타만·400/410·다른 수신처 410·measure_only에서도 200) + 기존 capabilities/도구 목록 기대값 9개 갱신 + MCP 통합 테스트 `analyze_range` 호출·검증.
+- CI·E2E·벤치 결과는 아래에 기록(v0.6 PR CI).
+

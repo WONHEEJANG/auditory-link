@@ -39,6 +39,16 @@ public enum MixAnalyzer {
 
     // MARK: - Small helpers
 
+    private static func optAny(_ value: Double?) -> Any {
+        guard let v = value, v.isFinite else { return NSNull() }
+        return v
+    }
+
+    private static func optAnyString(_ value: String?) -> Any {
+        guard let v = value else { return NSNull() }
+        return v
+    }
+
     private static func dbAmpOrNull(_ amplitude: Double) -> Any {
         guard amplitude > 0, amplitude.isFinite else { return NSNull() }
         return alRound(20.0 * log10(amplitude), 2)
@@ -172,10 +182,10 @@ public enum MixAnalyzer {
             "rms_dbfs": [
                 "L": dbPowerOrNull(powerL),
                 "R": dbPowerOrNull(powerR),
-                "overall": overallRmsDb.map { Any($0) } ?? NSNull()
+                "overall": optAny(overallRmsDb)
             ] as [String: Any],
-            "crest_factor_db": crestDb.map { Any(alRound($0, 2)) } ?? NSNull(),
-            "headroom_db": headroomDb.map { Any(alRound($0, 2)) } ?? NSNull(),
+            "crest_factor_db": optAny(crestDb.map { alRound($0, 2) }),
+            "headroom_db": optAny(headroomDb.map { alRound($0, 2) }),
             "clipped_samples": clippedSamples,
             "dc_offset": [
                 "L": alRound(dcL, 6),
@@ -187,22 +197,22 @@ public enum MixAnalyzer {
             "window_ms": ALWindowMs,
             "window_count": windowCount,
             "silent_windows": silentWindows,
-            "rms_dbfs_min": windowRmsMinDb.map { Any(alRound($0, 2)) } ?? NSNull(),
-            "rms_dbfs_max": windowRmsMaxDb.map { Any(alRound($0, 2)) } ?? NSNull(),
-            "rms_range_db": windowRmsRangeDb.map { Any(alRound($0, 2)) } ?? NSNull()
+            "rms_dbfs_min": optAny(windowRmsMinDb.map { alRound($0, 2) }),
+            "rms_dbfs_max": optAny(windowRmsMaxDb.map { alRound($0, 2) }),
+            "rms_range_db": optAny(windowRmsRangeDb.map { alRound($0, 2) })
         ]
 
         let stereo: [String: Any] = [
-            "phase_correlation": correlation.map { Any(alRound($0, 4)) } ?? NSNull(),
-            "mono_sum_loss_db": monoLossDb.map { Any(alRound($0, 2)) } ?? NSNull(),
-            "stereo_balance_db": balanceDb.map { Any(alRound($0, 2)) } ?? NSNull(),
-            "side_mid_ratio_db": sideMidDb.map { Any(alRound($0, 2)) } ?? NSNull()
+            "phase_correlation": optAny(correlation.map { alRound($0, 4) }),
+            "mono_sum_loss_db": optAny(monoLossDb.map { alRound($0, 2) }),
+            "stereo_balance_db": optAny(balanceDb.map { alRound($0, 2) }),
+            "side_mid_ratio_db": optAny(sideMidDb.map { alRound($0, 2) })
         ]
 
         let loudness: [String: Any] = [
             "standard": "ITU-R BS.1770-4",
-            "integrated_lufs": loud.integrated.map { Any(alRound($0, 2)) } ?? NSNull(),
-            "momentary_max_lufs": loud.momentaryMax.map { Any(alRound($0, 2)) } ?? NSNull(),
+            "integrated_lufs": optAny(loud.integrated.map { alRound($0, 2) }),
+            "momentary_max_lufs": optAny(loud.momentaryMax.map { alRound($0, 2) }),
             "block_ms": 400,
             "overlap_pct": 75,
             "absolute_gate_lufs": -70.0,
@@ -217,8 +227,8 @@ public enum MixAnalyzer {
             "fft_hop": fftHop,
             "spectral_frames_analyzed": spec.framesAnalyzed,
             "channel_mode": "mono_mix_0.5L+0.5R",
-            "centroid_hz": spec.centroidHz.map { Any(alRound($0, 1)) } ?? NSNull(),
-            "dominant_band": spec.dominantBand.map { Any($0) } ?? NSNull(),
+            "centroid_hz": optAny(spec.centroidHz.map { alRound($0, 1) }),
+            "dominant_band": optAnyString(spec.dominantBand),
             "bands": spec.bands
         ]
         spectrum["band_edges_hz"] = bands.map { ["id": $0.id, "hz_low": $0.hzLow, "hz_high": $0.hzHigh] as [String: Any] }
