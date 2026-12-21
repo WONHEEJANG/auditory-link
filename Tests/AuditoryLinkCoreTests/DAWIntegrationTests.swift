@@ -71,7 +71,7 @@ final class DAWServerIntegrationTests: XCTestCase {
         // GET /v1/session → summary
         let summary = await httpCall(server: server, method: "GET", path: "/v1/session")
         XCTAssertEqual(summary.status, 200)
-        XCTAssertEqual(summary.json["version"] as? String, "0.4")
+        XCTAssertEqual(summary.json["version"] as? String, "0.5")
         XCTAssertEqual(summary.json["detail"] as? String, "summary")
         let daw = summary.json["daw"] as? [String: Any] ?? [:]
         XCTAssertEqual(daw["adapter"] as? String, "reaper")
@@ -527,7 +527,7 @@ final class DAWMCPEndToEndTests: XCTestCase {
         // get_capabilities → DAW adapter connected via .rpp project
         let cap = callTool("get_capabilities")
         XCTAssertEqual(cap.result["isError"] as? Bool, false)
-        XCTAssertEqual(cap.payload["version"] as? String, "0.4")
+        XCTAssertEqual(cap.payload["version"] as? String, "0.5")
         let adapter = cap.payload["session_adapter"] as? [String: Any] ?? [:]
         XCTAssertEqual(adapter["daw_session_supported"] as? Bool, true)
         XCTAssertEqual(adapter["daw"] as? String, "reaper")

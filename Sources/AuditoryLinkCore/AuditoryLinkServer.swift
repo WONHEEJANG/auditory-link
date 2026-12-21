@@ -20,7 +20,25 @@ public final class AuditoryLinkServer {
     public let token: String
     public let consentKey: String
     /// SEC-01/02/05 (v0.2): registered recipient aliases + default-deny option for unknown aliases.
-    public var recipients: RecipientRegistry
+    /// v0.5: lock-protected so the menu bar app can update the registry at runtime.
+    private var _recipients: RecipientRegistry
+    private let recipientLock = NSLock()
+    public var recipients: RecipientRegistry {
+        get {
+            recipientLock.lock()
+            defer { recipientLock.unlock() }
+            return _recipients
+        }
+        set {
+            recipientLock.lock()
+            _recipients = newValue
+            recipientLock.unlock()
+        }
+    }
+    /// v0.5: replace the recipient registry from the UI (recipients.json editor).
+    public func updateRecipients(_ registry: RecipientRegistry) {
+        recipients = registry
+    }
     public var includeConsentKeyInEndpoint: Bool
     /// v0.4: DAW adapter/auto-detection manager (REAPER / Ableton / Logic / Pro Tools PTSL).
     public let dawManager: DAWManager
@@ -52,7 +70,7 @@ public final class AuditoryLinkServer {
                 dawManager: DAWManager? = nil) throws {
         self.homeDirectory = homeDirectory
         try EndpointStore.ensureDirectory(homeDirectory)
-        self.recipients = recipientRegistry ?? RecipientRegistry.load(home: homeDirectory)
+        self._recipients = recipientRegistry ?? RecipientRegistry.load(home: homeDirectory)
         self.dawManager = dawManager ?? DAWManager.fromEnvironment(homeDirectory: homeDirectory)
         self.engine = SessionEngine(clock: clock)
         self.policyNow = policyNow
@@ -338,7 +356,9 @@ public final class AuditoryLinkServer {
                 "registered": recipients.isRegistered(recipient),
                 "require_registered": recipients.requireRegistered,
                 "registered_aliases": recipients.registered,
-                "config_error": recipients.configError ?? NSNull()
+                "config_error": recipients.configError ?? NSNull(),
+                "source": recipients.source.rawValue,
+                "environment_overridden": recipients.environmentOverridden
             ],
             "pending_approval": pendingObj
         ]

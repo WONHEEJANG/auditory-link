@@ -82,6 +82,363 @@ public final class DefaultLogicProcessDetector: LogicProcessDetecting {
     }
 }
 
+// MARK: - v0.5: Standard MIDI File (SMF) summary parser + .logicx media scanner
+
+public enum SMFFileParser {
+    private struct ByteReader {
+        let bytes: [UInt8]
+        var index: Int = 0
+
+        var remaining: Int { return bytes.count - index }
+
+        mutating func u8() -> Int? {
+            guard index < bytes.count else { return nil }
+            let v = Int(bytes[index])
+            index += 1
+            return v
+        }
+
+        mutating func u16() -> Int? {
+            guard index + 1 < bytes.count else { return nil }
+            let v = (Int(bytes[index]) << 8) | Int(bytes[index + 1])
+            index += 2
+            return v
+        }
+
+        mutating func u32() -> Int? {
+            guard index + 3 < bytes.count else { return nil }
+            let v = (Int(bytes[index]) << 24) | (Int(bytes[index + 1]) << 16) | (Int(bytes[index + 2]) << 8) | Int(bytes[index + 3])
+            index += 4
+            return v
+        }
+
+        mutating func advance(_ n: Int) -> Bool {
+            guard n >= 0, index + n <= bytes.count else { return false }
+            index += n
+            return true
+        }
+
+        mutating func take(_ n: Int) -> [UInt8]? {
+            guard n >= 0, index + n <= bytes.count else { return nil }
+            let out = Array(bytes[index..<(index + n)])
+            index += n
+            return out
+        }
+
+        mutating func varLen() -> Int? {
+            var value = 0
+            var count = 0
+            while true {
+                guard let b = u8() else { return nil }
+                value = (value << 7) | (b & 0x7F)
+                count += 1
+                if (b & 0x80) == 0 { return value }
+                if count >= 5 { return nil }
+            }
+        }
+    }
+
+    private struct RawNote {
+        var startTick: Int
+        var endTick: Int
+        var pitch: Int
+        var channel: Int
+    }
+
+    private struct RawTempo {
+        var tick: Int
+        var microsecondsPerQuarter: Int
+    }
+
+    private struct RawTimeSig {
+        var tick: Int
+        var numerator: Int
+        var denominator: Int
+    }
+
+    /// Parses a Standard MIDI File (format 0/1/2) into a compact summary. Returns nil when the
+    /// file is not a structurally valid SMF (bad header, truncated data, missing MTrk chunks).
+    public static func summarize(data: Data, path: String) -> DAWBundledMidi? {
+        var r = ByteReader(bytes: [UInt8](data))
+        guard r.remaining >= 14 else { return nil }
+        guard let header = r.take(4), header == Array("MThd".utf8) else { return nil }
+        guard let headerLen = r.u32(), headerLen >= 6, r.advance(headerLen - 6) else { return nil }
+        // Re-read the 6 fixed header bytes (format, ntrks, division).
+        guard data.count >= 14 else { return nil }
+        let b = [UInt8](data)
+        let format = (Int(b[8]) << 8) | Int(b[9])
+        let declaredTracks = (Int(b[10]) << 8) | Int(b[11])
+        let division = (Int(b[12]) << 8) | Int(b[13])
+        var ppq: Int? = nil
+        var smpteText: String? = nil
+        var ticksPerSecond: Double? = nil
+        if (division & 0x8000) != 0 {
+            let fpsByte = (division >> 8) & 0xFF
+            let fps = Double(256 - fpsByte) // two's complement negative frames/sec (e.g. 0xE8 = -24)
+            let ticksPerFrame = division & 0xFF
+            if fps > 0, ticksPerFrame > 0 {
+                smpteText = String(format: "%.0f fps * %d ticks/frame", fps, ticksPerFrame)
+                ticksPerSecond = fps * Double(ticksPerFrame)
+            } else {
+                return nil
+            }
+        } else {
+            guard division > 0 else { return nil }
+            ppq = division
+        }
+
+        var notes: [RawNote] = []
+        var tempos: [RawTempo] = []
+        var timeSigs: [RawTimeSig] = []
+        struct TrackAcc {
+            var index: Int
+            var name: String?
+            var eventCount: Int = 0
+            var noteCount: Int = 0
+            var minPitch: Int?
+            var maxPitch: Int?
+            var channels: [Int] = []
+            var firstNoteTick: Int?
+            var lastNoteEndTick: Int?
+        }
+        var trackAccs: [TrackAcc] = []
+        var trackIsValid = true
+
+        var trackIndex = 0
+        while r.remaining > 0 {
+            guard let chunkId = r.take(4) else { break }
+            guard let chunkLen = r.u32() else { return nil }
+            guard let chunkData = r.take(chunkLen) else { return nil }
+            if chunkId != Array("MTrk".utf8) { continue } // skip unknown chunks
+            trackIndex += 1
+            var acc = TrackAcc(index: trackIndex)
+            var tr = ByteReader(bytes: chunkData)
+            var runningStatus: Int? = nil
+            var absTick = 0
+            var pending: [String: [(tick: Int, channel: Int, pitch: Int)]] = [:]
+            var reachedEnd = false
+            while tr.remaining > 0 {
+                guard let delta = tr.varLen() else { trackIsValid = false; break }
+                absTick += delta
+                guard let first = tr.u8() else { trackIsValid = false; break }
+                var status = first
+                if status < 0x80 {
+                    guard let rs = runningStatus else { trackIsValid = false; break }
+                    status = rs
+                    tr.index -= 1 // the byte we read is the first data byte
+                }
+                if status < 0xF0 {
+                    runningStatus = status
+                    let hi = status & 0xF0
+                    let channel = (status & 0x0F) + 1
+                    acc.eventCount += 1
+                    if hi == 0xC0 || hi == 0xD0 {
+                        guard tr.advance(1) else { trackIsValid = false; break }
+                    } else {
+                        guard let d1 = tr.u8(), let d2 = tr.u8() else { trackIsValid = false; break }
+                        if hi == 0x90 && d2 > 0 {
+                            pending["\(channel)-\(d1)", default: []].append((tick: absTick, channel: channel, pitch: d1))
+                        } else if hi == 0x80 || (hi == 0x90 && d2 == 0) {
+                            let key = "\(channel)-\(d1)"
+                            if var stack = pending[key], !stack.isEmpty {
+                                let on = stack.removeFirst()
+                                pending[key] = stack
+                                notes.append(RawNote(startTick: on.tick, endTick: max(on.tick, absTick), pitch: d1, channel: on.channel))
+                                acc.noteCount += 1
+                                acc.minPitch = min(acc.minPitch ?? d1, d1)
+                                acc.maxPitch = max(acc.maxPitch ?? d1, d1)
+                                if !acc.channels.contains(channel) { acc.channels.append(channel) }
+                                acc.firstNoteTick = min(acc.firstNoteTick ?? on.tick, on.tick)
+                                acc.lastNoteEndTick = max(acc.lastNoteEndTick ?? absTick, absTick)
+                            }
+                        }
+                    }
+                } else if status == 0xF0 || status == 0xF7 {
+                    acc.eventCount += 1
+                    guard let len = tr.varLen(), tr.advance(len) else { trackIsValid = false; break }
+                } else if status == 0xFF {
+                    guard let metaType = tr.u8() else { trackIsValid = false; break }
+                    guard let len = tr.varLen(), let payload = tr.take(len) else { trackIsValid = false; break }
+                    acc.eventCount += 1
+                    if metaType == 0x2F {
+                        reachedEnd = true
+                        break
+                    } else if metaType == 0x51, payload.count >= 3 {
+                        let us = (Int(payload[0]) << 16) | (Int(payload[1]) << 8) | Int(payload[2])
+                        if us > 0 { tempos.append(RawTempo(tick: absTick, microsecondsPerQuarter: us)) }
+                    } else if metaType == 0x58, payload.count >= 2 {
+                        let num = Int(payload[0])
+                        let den = 1 << min(6, Int(payload[1]))
+                        if num > 0 { timeSigs.append(RawTimeSig(tick: absTick, numerator: num, denominator: den)) }
+                    } else if metaType == 0x03 {
+                        let text = String(bytes: payload, encoding: .utf8) ?? String(bytes: payload, encoding: .isoLatin1) ?? ""
+                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { acc.name = trimmed }
+                    }
+                } else {
+                    // Unknown system message: cannot reliably continue this track.
+                    trackIsValid = false
+                    break
+                }
+            }
+            _ = reachedEnd
+            // Close notes still sounding at end of track.
+            for (_, stack) in pending {
+                for on in stack {
+                    notes.append(RawNote(startTick: on.tick, endTick: max(on.tick, absTick), pitch: on.pitch, channel: on.channel))
+                    acc.noteCount += 1
+                    acc.minPitch = min(acc.minPitch ?? on.pitch, on.pitch)
+                    acc.maxPitch = max(acc.maxPitch ?? on.pitch, on.pitch)
+                    if !acc.channels.contains(on.channel) { acc.channels.append(on.channel) }
+                    acc.firstNoteTick = min(acc.firstNoteTick ?? on.tick, on.tick)
+                    acc.lastNoteEndTick = max(acc.lastNoteEndTick ?? absTick, absTick)
+                }
+            }
+            acc.channels.sort()
+            trackAccs.append(acc)
+            if !trackIsValid { break }
+        }
+        if !trackIsValid { return nil }
+        _ = declaredTracks
+
+        // Tempo map for tick -> seconds conversion. Default 120 BPM before the first tempo event.
+        let sortedTempos = tempos.sorted { $0.tick < $1.tick }
+        func seconds(forTick tick: Int) -> Double {
+            if let tps = ticksPerSecond, tps > 0 { return Double(tick) / tps }
+            guard let ppq = ppq, ppq > 0 else { return 0 }
+            var secs = 0.0
+            var prevTick = 0
+            var usPerQuarter = 500_000
+            for t in sortedTempos {
+                if t.tick >= tick { break }
+                secs += Double(t.tick - prevTick) * (Double(usPerQuarter) / 1_000_000.0) / Double(ppq)
+                prevTick = t.tick
+                usPerQuarter = t.microsecondsPerQuarter
+            }
+            secs += Double(tick - prevTick) * (Double(usPerQuarter) / 1_000_000.0) / Double(ppq)
+            return secs
+        }
+
+        let tempoSummaries: [DAWMidiTempoEvent] = sortedTempos.map { t in
+            DAWMidiTempoEvent(tick: t.tick, seconds: seconds(forTick: t.tick), bpm: 60_000_000.0 / Double(t.microsecondsPerQuarter))
+        }
+        let timeSigSummaries: [DAWMidiTimeSignature] = timeSigs.sorted { $0.tick < $1.tick }.map { ts in
+            DAWMidiTimeSignature(tick: ts.tick, seconds: seconds(forTick: ts.tick), numerator: ts.numerator, denominator: ts.denominator)
+        }
+        let trackSummaries: [DAWMidiTrackSummary] = trackAccs.map { acc in
+            DAWMidiTrackSummary(
+                index: acc.index,
+                name: acc.name,
+                eventCount: acc.eventCount,
+                noteCount: acc.noteCount,
+                minPitch: acc.minPitch,
+                maxPitch: acc.maxPitch,
+                channels: acc.channels,
+                firstNoteSeconds: acc.firstNoteTick.map { seconds(forTick: $0) },
+                lastNoteEndSeconds: acc.lastNoteEndTick.map { seconds(forTick: $0) }
+            )
+        }
+        let lastEndTick = trackAccs.compactMap { $0.lastNoteEndTick }.max()
+        let formatName: String
+        switch format {
+        case 0: formatName = "smf_type0"
+        case 1: formatName = "smf_type1"
+        case 2: formatName = "smf_type2"
+        default: formatName = "smf_type\(format)"
+        }
+        return DAWBundledMidi(
+            path: path,
+            format: formatName,
+            ticksPerQuarterNote: ppq,
+            smpteDivision: smpteText,
+            trackCount: trackAccs.count,
+            totalNotes: notes.count,
+            durationSeconds: lastEndTick.map { seconds(forTick: $0) },
+            tempos: tempoSummaries,
+            timeSignatures: timeSigSummaries,
+            tracks: trackSummaries
+        )
+    }
+}
+
+/// v0.5: lists media files inside a `.logicx` bundle and summarizes bundled Standard MIDI Files.
+public enum LogicMediaScanner {
+    public static let maxMediaFiles = 500
+    public static let maxMidiBytes = 5 * 1024 * 1024
+    private static let audioExtensions: Set<String> = ["wav", "aif", "aiff", "aifc", "caf", "mp3", "m4a", "flac", "ogg", "rf64"]
+    private static let midiExtensions: Set<String> = ["mid", "midi", "smf"]
+
+    public static func scan(bundle: URL) -> (files: [DAWMediaFile], midi: [DAWBundledMidi], truncated: Bool, warnings: [String]) {
+        let fm = FileManager.default
+        let bundlePath = bundle.standardizedFileURL.path
+        let prefix = bundlePath.hasSuffix("/") ? bundlePath : bundlePath + "/"
+        var files: [DAWMediaFile] = []
+        var midiSummaries: [DAWBundledMidi] = []
+        var warnings: [String] = []
+        var truncated = false
+        var midiCandidates: [(url: URL, relPath: String, size: Int?)] = []
+
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]
+        guard let enumerator = fm.enumerator(at: bundle, includingPropertiesForKeys: keys, options: [], errorHandler: { _, error in
+            warnings.append("번들 내부를 일부 읽지 못했습니다: \(error.localizedDescription)")
+            return true
+        }) else {
+            return (files, midiSummaries, truncated, ["Logic 번들 내부를 열거하지 못했습니다."])
+        }
+        for case let url as URL in enumerator {
+            let values = try? url.resourceValues(forKeys: Set(keys))
+            if values?.isSymbolicLink == true {
+                // Never follow symlinks out of the bundle.
+                if values?.isDirectory == true { enumerator.skipDescendants() }
+                continue
+            }
+            if values?.isDirectory == true { continue }
+            let std = url.standardizedFileURL.path
+            guard std.hasPrefix(prefix) else { continue } // path traversal guard
+            let rel = String(std.dropFirst(prefix.count))
+            let ext = url.pathExtension.lowercased()
+            let isMidi = midiExtensions.contains(ext)
+            let inMedia = rel == "Media" || rel.hasPrefix("Media/")
+            if !inMedia && !isMidi { continue }
+            if files.count >= maxMediaFiles {
+                truncated = true
+                continue
+            }
+            let kind = midiExtensions.contains(ext) ? "midi" : (audioExtensions.contains(ext) ? "audio" : "other")
+            let size = values?.fileSize
+            files.append(DAWMediaFile(path: rel, name: url.lastPathComponent, kind: kind, sizeBytes: size))
+            if isMidi {
+                midiCandidates.append((url: url, relPath: rel, size: size))
+            }
+        }
+        if truncated {
+            warnings.append("번들 Media/ 파일이 \(maxMediaFiles)개를 넘어 목록을 자릅니다.")
+        }
+        files.sort { $0.path < $1.path }
+        for cand in midiCandidates {
+            if let size = cand.size, size > maxMidiBytes {
+                warnings.append("MIDI 파일이 너무 커서 요약을 건너뜁니다(>\(maxMidiBytes) B): \(cand.relPath)")
+                continue
+            }
+            guard let data = try? Data(contentsOf: cand.url) else {
+                warnings.append("MIDI 파일을 읽지 못했습니다: \(cand.relPath)")
+                continue
+            }
+            if data.count > maxMidiBytes {
+                warnings.append("MIDI 파일이 너무 커서 요약을 건너뜁니다(>\(maxMidiBytes) B): \(cand.relPath)")
+                continue
+            }
+            if let summary = SMFFileParser.summarize(data: data, path: cand.relPath) {
+                midiSummaries.append(summary)
+            } else {
+                warnings.append("MIDI 파일을 해석하지 못했습니다(손상되었거나 SMF가 아님): \(cand.relPath)")
+            }
+        }
+        midiSummaries.sort { $0.path < $1.path }
+        return (files, midiSummaries, truncated, warnings)
+    }
+}
+
 // MARK: - Logic Pro (.logicx bundle) parser
 
 public enum LogicProjectParser {
@@ -155,7 +512,7 @@ public enum LogicProjectParser {
         }
         let trackCount = max(0, plistInt(meta["NumberOfTracks"]) ?? 0)
         var warnings: [String] = [
-            "Logic .logicx는 plist 메타데이터(템포·박자표·샘플레이트·트랙 수·Logic 버전)와 DisplayState의 트랙 이름만 추출합니다. 바이너리 ProjectData의 플러그인·믹서·클립·MIDI 노트·오토메이션은 파싱하지 않습니다."
+            "Logic .logicx는 plist 메타데이터(템포·박자표·샘플레이트·트랙 수·Logic 버전), DisplayState의 트랙 이름, 번들 내 Media/ 파일 목록과 .mid 요약을 추출합니다. 바이너리 ProjectData의 플러그인·믹서·클립·MIDI 노트·오토메이션은 파싱하지 않습니다."
         ]
 
         // DisplayState.plist is undocumented; best-effort extraction of track names.
@@ -195,7 +552,9 @@ public enum LogicProjectParser {
             warnings.append("DisplayState.plist에서 트랙 이름을 찾지 못해 1..\(trackCount) 자리 표시 이름을 사용합니다.")
         }
         let projectName = bundle.deletingPathExtension().lastPathComponent
+        let mediaScan = LogicMediaScanner.scan(bundle: bundle)
         var allWarnings = warnings
+        allWarnings.append(contentsOf: mediaScan.warnings)
         if let altName = altName, !altName.isEmpty {
             allWarnings.append("Logic alternative \(alt.lastPathComponent): \(altName)")
         }
@@ -218,7 +577,10 @@ public enum LogicProjectParser {
             master: nil,
             tracks: tracks,
             transport: nil,
-            warnings: allWarnings
+            warnings: allWarnings,
+            mediaFiles: mediaScan.files,
+            mediaFilesTruncated: mediaScan.truncated,
+            bundledMidi: mediaScan.midi
         )
     }
 
@@ -295,7 +657,9 @@ public final class LogicAdapter {
                         "logic_process_running": processInfo.running,
                         "logic_process_ids": processInfo.processIdentifiers.map { Int($0) },
                         "open_logicx_paths": processInfo.openProjectPaths,
-                        "extracted": ["tempo", "time_signature", "sample_rate", "track_count", "track_names", "logic_version"],
+                        "extracted": ["tempo", "time_signature", "sample_rate", "track_count", "track_names", "logic_version", "media_files", "bundled_midi"],
+                        "media_file_count": session.mediaFiles?.count ?? 0,
+                        "bundled_midi_count": session.bundledMidi?.count ?? 0,
                         "not_extracted": ["ProjectData: plugins", "mixer", "clips", "midi_notes", "automation", "playhead"]
                     ]
                     let probe = DAWAdapterProbe(

@@ -114,3 +114,11 @@ v0.4의 핵심은 모의/스텁이 아니라 **실제 포맷 파싱 → 통합 `
 - Logic 바이너리 `ProjectData`(플러그인·믹서·클립·MIDI·오토메이션)는 비공개 포맷이라 미파싱.
 - Pro Tools는 실제 PTSL gRPC 연결 없이 JSON 브리지 봉투·응답 매핑만 검증.
 - REAPER Web Remote / AbletonOSC는 가짜 전송 계층으로 검증했고 실제 DAW 프로세스와의 UDP/HTTP 통신은 미검증.
+
+## 6. v0.5 검증 (2026-12-21 · 5차 사이클)
+
+- 변경 요약: PRD §12 — REAPER 템포 맵(`TEMPOENVEX`), Ableton `.als` 샘플레이트(`SampleRef/DefaultSampleRate`)·추가 필드·파라미터 `normalized`·MainTrack 오토메이션 타깃, Logic `.logicx` `Media/` 목록·SMF `.mid` 요약, 메뉴막대 수신처 관리(DB 아님 — `recipients.json` 편집·저장).
+- 신규 XCTest: `REAPERTempoMapTests` 5 + `DAWTempoMapTests` 3, `DAWAbletonV05Tests` 6, `LogicMediaV05Tests` 7(+ SMF 단위 검증 포함), `RecipientRegistryTests` v0.5 3 — 총 **신규 24개**.
+- 기존 105개 회귀 0건 전제: REAPER 맵 없는 픽스처 기대값 불변(`testNoTempoEnvMatchesSingleTempoBehaviour`), Ableton 픽스처 확장 필드 외 기존 단언 유지, Logic `.logicx` 기존 9개 유지.
+- CI 결과(로컬 워크스페이스에는 Swift 없음 → GitHub Actions macos-15에서 확인): (CI 실행 후 기입)
+- 맥북 실기 검증: (아래 v0.4 실기 결과와 함께 기입)

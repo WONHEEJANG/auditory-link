@@ -251,7 +251,17 @@ public enum REAPERProjectParser {
             if let n = rppInt(t, 1), n > 0 { timeSig.numerator = n }
             if let d = rppInt(t, 2), d > 0 { timeSig.denominator = d }
         }
-        func beatsFromSeconds(_ s: Double) -> Double { return s * tempo / 60.0 }
+        // v0.5: tempo map — REAPER stores tempo markers / tempo envelope points in <TEMPOENVEX>
+        // as `PT <time_seconds> <bpm> <shape> ...`. The root `TEMPO` line is the base tempo.
+        var rawTempoPoints: [(time: Double, bpm: Double, shape: Int?)] = []
+        for env in root.childBlocks("TEMPOENVEX") {
+            for pt in env.fieldValues("PT") {
+                guard let t = rppDouble(pt, 0), let bpm = rppDouble(pt, 1) else { continue }
+                rawTempoPoints.append((time: t, bpm: bpm, shape: rppInt(pt, 2)))
+            }
+        }
+        let tempoMap = DAWTempoMap(baseBpm: tempo, rawPoints: rawTempoPoints)
+        func beatsFromSeconds(_ s: Double) -> Double { return tempoMap.beats(fromSeconds: s) }
 
         var sampleRate: Double? = nil
         if let sr = root.firstField("SAMPLERATE"), let v = rppDouble(sr, 0), v > 0 {
@@ -281,7 +291,7 @@ public enum REAPERProjectParser {
         )
 
         let markers = parseMarkers(root: root, beatsFromSeconds: beatsFromSeconds)
-        let master = parseMaster(root: root, tempo: tempo)
+        let master = parseMaster(root: root, tempoMap: tempoMap)
         let trackBlocks = root.childBlocks("TRACK")
 
         var tracks: [DAWTrack] = []
@@ -291,8 +301,7 @@ public enum REAPERProjectParser {
             let parsed = parseTrack(
                 tb,
                 index: i + 1,
-                tempo: tempo,
-                beatsFromSeconds: beatsFromSeconds,
+                tempoMap: tempoMap,
                 parentId: openFolderIds.last,
                 folderDepth: openFolderIds.count
             )
@@ -345,7 +354,7 @@ public enum REAPERProjectParser {
             projectName: projectName,
             projectPath: filePath,
             projectFormat: "rpp",
-            tempoBpm: tempo,
+            tempoBpm: tempoMap.baseBpm,
             timeSignature: timeSig,
             sampleRateHz: sampleRate,
             playhead: playhead,
@@ -355,7 +364,8 @@ public enum REAPERProjectParser {
             master: master,
             tracks: tracks,
             transport: nil,
-            warnings: []
+            warnings: [],
+            tempoMap: tempoMap.points
         )
     }
 
@@ -437,7 +447,7 @@ public enum REAPERProjectParser {
         return out
     }
 
-    private static func parseMaster(root: RPPBlock, tempo: Double) -> DAWTrack? {
+    private static func parseMaster(root: RPPBlock, tempoMap: DAWTempoMap) -> DAWTrack? {
         let volArgs = root.firstField("MASTER_VOLUME") ?? root.firstField("MASTERVOLUME") ?? []
         let vol = rppDouble(volArgs, 0)
         let pan = rppDouble(volArgs, 1)
@@ -449,16 +459,16 @@ public enum REAPERProjectParser {
         for block in root.childBlocks() {
             let t = block.tag.uppercased()
             if t == "MASTERFXLIST" || t == "MASTERFXCHAIN" {
-                let parsed = parseFXChain(block, tempo: tempo)
+                let parsed = parseFXChain(block, tempoMap: tempoMap)
                 plugins.append(contentsOf: parsed.plugins)
                 automation.append(contentsOf: parsed.automation)
                 for inner in block.childBlocks("FXCHAIN") {
-                    let p2 = parseFXChain(inner, tempo: tempo)
+                    let p2 = parseFXChain(inner, tempoMap: tempoMap)
                     plugins.append(contentsOf: p2.plugins)
                     automation.append(contentsOf: p2.automation)
                 }
             } else if envelopeTags.contains(t) && t.hasPrefix("MASTER") {
-                if let lane = parseEnvelope(block, tempo: tempo) {
+                if let lane = parseEnvelope(block, tempoMap: tempoMap) {
                     automation.append(lane)
                 }
             }
@@ -497,7 +507,7 @@ public enum REAPERProjectParser {
         )
     }
 
-    private static func parseTrack(_ block: RPPBlock, index: Int, tempo: Double, beatsFromSeconds: (Double) -> Double, parentId: String?, folderDepth: Int) -> (track: DAWTrack, auxRecv: [[String]], isFolderStart: Bool, isFolderEnd: Bool) {
+    private static func parseTrack(_ block: RPPBlock, index: Int, tempoMap: DAWTempoMap, parentId: String?, folderDepth: Int) -> (track: DAWTrack, auxRecv: [[String]], isFolderStart: Bool, isFolderEnd: Bool) {
         let headerGUID = block.headerArgs.first ?? ""
         let trackIdField = block.firstField("TRACKID")?.first
         let rawId = rppNormalizeGUID(trackIdField ?? headerGUID)
@@ -527,12 +537,12 @@ public enum REAPERProjectParser {
         var plugins: [DAWPlugin] = []
         var automation: [DAWAutomationLane] = []
         for fx in block.childBlocks("FXCHAIN") {
-            let parsed = parseFXChain(fx, tempo: tempo)
+            let parsed = parseFXChain(fx, tempoMap: tempoMap)
             plugins.append(contentsOf: parsed.plugins)
             automation.append(contentsOf: parsed.automation)
         }
         for child in block.childBlocks() where envelopeTags.contains(child.tag.uppercased()) {
-            if let lane = parseEnvelope(child, tempo: tempo) {
+            if let lane = parseEnvelope(child, tempoMap: tempoMap) {
                 automation.append(lane)
             }
         }
@@ -541,7 +551,7 @@ public enum REAPERProjectParser {
         var itemCounter = 0
         for item in block.childBlocks("ITEM") {
             itemCounter += 1
-            clips.append(parseItem(item, index: itemCounter, tempo: tempo, beatsFromSeconds: beatsFromSeconds))
+            clips.append(parseItem(item, index: itemCounter, tempoMap: tempoMap))
         }
 
         let auxRecv = block.fieldValues("AUXRECV")
@@ -588,7 +598,7 @@ public enum REAPERProjectParser {
         return (track, auxRecv, isFolderStart, isFolderEnd)
     }
 
-    private static func parseFXChain(_ block: RPPBlock, tempo: Double) -> (plugins: [DAWPlugin], automation: [DAWAutomationLane]) {
+    private static func parseFXChain(_ block: RPPBlock, tempoMap: DAWTempoMap) -> (plugins: [DAWPlugin], automation: [DAWAutomationLane]) {
         var plugins: [DAWPlugin] = []
         var automation: [DAWAutomationLane] = []
         var pendingBypass = false
@@ -618,7 +628,7 @@ public enum REAPERProjectParser {
                     pendingBypass = false
                     pendingOffline = nil
                 } else if tag == "PARMENV" {
-                    if let i = currentIndex, let parsed = parseParmEnv(child, pluginName: plugins[i].name, tempo: tempo) {
+                    if let i = currentIndex, let parsed = parseParmEnv(child, pluginName: plugins[i].name, tempoMap: tempoMap) {
                         plugins[i].parameters.append(parsed.parameter)
                         automation.append(parsed.lane)
                     }
@@ -699,7 +709,7 @@ public enum REAPERProjectParser {
         return DAWPlugin(name: name, manufacturer: manufacturer, format: format, bypassed: bypassed, offline: offline, isInstrument: isInstrument, customName: nil, file: fileName, presetName: nil, parameters: [])
     }
 
-    private static func parseParmEnv(_ block: RPPBlock, pluginName: String, tempo: Double) -> (parameter: DAWPluginParameter, lane: DAWAutomationLane)? {
+    private static func parseParmEnv(_ block: RPPBlock, pluginName: String, tempoMap: DAWTempoMap) -> (parameter: DAWPluginParameter, lane: DAWAutomationLane)? {
         let args = block.headerArgs
         guard !args.isEmpty else { return nil }
         let idxToken = args[0].split(separator: ":").first.map(String.init) ?? ""
@@ -715,7 +725,7 @@ public enum REAPERProjectParser {
         var points: [DAWAutomationPoint] = []
         for pt in block.fieldValues("PT") {
             guard let t = rppDouble(pt, 0), let v = rppDouble(pt, 1) else { continue }
-            points.append(DAWAutomationPoint(timeBeats: t * tempo / 60.0, timeSeconds: t, value: v, shape: rppInt(pt, 2)))
+            points.append(DAWAutomationPoint(timeBeats: tempoMap.beats(fromSeconds: t), timeSeconds: t, value: v, shape: rppInt(pt, 2)))
         }
         let value = center ?? points.last?.value
         let param = DAWPluginParameter(index: index, name: paramName, value: value, minValue: minValue, maxValue: maxValue, defaultValue: center)
@@ -729,7 +739,7 @@ public enum REAPERProjectParser {
         return (param, lane)
     }
 
-    private static func parseEnvelope(_ block: RPPBlock, tempo: Double) -> DAWAutomationLane? {
+    private static func parseEnvelope(_ block: RPPBlock, tempoMap: DAWTempoMap) -> DAWAutomationLane? {
         let tag = block.tag.uppercased()
         let nameMap: [String: String] = [
             "VOLENV": "volume_pre_fx", "VOLENV2": "volume", "VOLENV3": "trim_volume",
@@ -751,7 +761,7 @@ public enum REAPERProjectParser {
         var points: [DAWAutomationPoint] = []
         for pt in block.fieldValues("PT") {
             guard let t = rppDouble(pt, 0), let v = rppDouble(pt, 1) else { continue }
-            points.append(DAWAutomationPoint(timeBeats: t * tempo / 60.0, timeSeconds: t, value: v, shape: rppInt(pt, 2)))
+            points.append(DAWAutomationPoint(timeBeats: tempoMap.beats(fromSeconds: t), timeSeconds: t, value: v, shape: rppInt(pt, 2)))
         }
         return DAWAutomationLane(id: eg.map { rppNormalizeGUID($0) }, name: name, targetId: nil, enabled: enabled, points: points)
     }
@@ -769,7 +779,7 @@ public enum REAPERProjectParser {
         return nil
     }
 
-    private static func parseItem(_ item: RPPBlock, index: Int, tempo: Double, beatsFromSeconds: (Double) -> Double) -> DAWClip {
+    private static func parseItem(_ item: RPPBlock, index: Int, tempoMap: DAWTempoMap) -> DAWClip {
         let position = rppDouble(item.firstField("POSITION") ?? [], 0) ?? 0
         let length = rppDouble(item.firstField("LENGTH") ?? [], 0) ?? 0
         let muted = (rppInt(item.firstField("MUTE") ?? [], 0) ?? 0) != 0
@@ -790,8 +800,8 @@ public enum REAPERProjectParser {
                 kind = "midi"
                 let ppqRaw = rppDouble(src.firstField("HASDATA") ?? [], 1) ?? 960.0
                 let ppq = ppqRaw > 0 ? ppqRaw : 960.0
-                let clipStartBeats = beatsFromSeconds(position)
-                let clipLenBeats = length * tempo / 60.0
+                let clipStartBeats = tempoMap.beats(fromSeconds: position)
+                let clipLenBeats = tempoMap.beats(fromSeconds: position + length) - clipStartBeats
                 var absTicks = 0.0
                 var pending: [String: [(tick: Double, velocity: Int, channel: Int, pitch: Int)]] = [:]
                 var built: [DAWNote] = []
@@ -852,8 +862,8 @@ public enum REAPERProjectParser {
             id: id,
             name: clipName,
             type: kind,
-            startBeat: beatsFromSeconds(position),
-            lengthBeats: length * tempo / 60.0,
+            startBeat: tempoMap.beats(fromSeconds: position),
+            lengthBeats: tempoMap.beats(fromSeconds: position + length) - tempoMap.beats(fromSeconds: position),
             startSeconds: position,
             lengthSeconds: length,
             muted: muted,
@@ -1163,11 +1173,11 @@ public final class REAPERAdapter {
             if let tc = ph.timecode { merged.timecode = tc }
             if let bar = ph.bar { merged.bar = bar }
             if let bib = ph.beatInBar { merged.beatInBar = bib }
-            if let s = merged.seconds, merged.beat == nil, let bpm = session.tempoBpm {
-                merged.beat = s * bpm / 60.0
+            if let s = merged.seconds, merged.beat == nil, let b = session.beats(fromSeconds: s) {
+                merged.beat = b
             }
-            if let b = merged.beat, merged.seconds == nil, let bpm = session.tempoBpm {
-                merged.seconds = b * 60.0 / bpm
+            if let b = merged.beat, merged.seconds == nil, let s = session.seconds(fromBeats: b) {
+                merged.seconds = s
             }
             session.playhead = merged
         }
@@ -1227,11 +1237,10 @@ public final class REAPERAdapter {
         }
         session.tracks.sort { $0.index < $1.index }
         if session.markers.isEmpty && !live.markers.isEmpty {
-            let bpm = session.tempoBpm
             session.markers = live.markers.map { m in
                 var copy = m
-                if let sec = m.positionSeconds, let bpm = bpm { copy.positionBeats = sec * bpm / 60.0 }
-                if let sec = m.endSeconds, let bpm = bpm { copy.endBeats = sec * bpm / 60.0 }
+                if let sec = m.positionSeconds, let b = session.beats(fromSeconds: sec) { copy.positionBeats = b }
+                if let sec = m.endSeconds, let b = session.beats(fromSeconds: sec) { copy.endBeats = b }
                 return copy
             }
             session.markers.sort { ($0.positionSeconds ?? 0) < ($1.positionSeconds ?? 0) }

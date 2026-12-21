@@ -92,3 +92,6 @@ DAW 어댑터가 연결되면(`get_capabilities.session_adapter.daw_session_supp
 4. `get_midi_notes {track_index:2, start_beat:0, end_beat:16, limit:500}` → `[pitch, velocity, startBeat, durationBeats, channel]` 배열·페이징.
 
 어댑터 미연결 시 `get_session`은 `Main Mix` 별칭 1개와 `daw:null`을 돌려주고, `get_track_detail`/`get_midi_notes`는 `UNSUPPORTED(no_daw_adapter)` 오류를 돌려줍니다. 원음(`get_audio`) 승인 흐름은 v0.3과 동일합니다.
+
+## v0.5 참고 — 새 세션 필드
+`get_session` 응답의 `daw`에 `tempo_map`(REAPER 템포 맵), `media`·`bundled_midi`(Logic 번들)가 추가될 수 있고, 트랙 `frozen`·`track_delay_raw`·`track_delay_is_sample_based`, 클립 `warp_mode`·`pitch_semitones`·`sample_rate_hz`, 파라미터 `normalized`가 포함될 수 있습니다. 기존 필드는 그대로입니다. 메뉴 막대 "수신처" 섹션에서 수신처 별칭과 "등록된 수신처만 허용"을 편집하면 `~/Library/Application Support/AuditoryLink/recipients.json`에 저장됩니다.

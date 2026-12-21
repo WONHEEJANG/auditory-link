@@ -263,3 +263,182 @@ final class DAWPTSLTests: XCTestCase {
         XCTAssertEqual(err.error, "PT not running")
     }
 }
+
+// MARK: - v0.5: Logic .logicx media listing + bundled MIDI (SMF) summaries
+
+private func smfBE16(_ v: Int) -> [UInt8] { return [UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)] }
+private func smfBE32(_ v: Int) -> [UInt8] { return [UInt8((v >> 24) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)] }
+
+private func smfData(format: Int, division: Int, tracks: [[UInt8]]) -> Data {
+    var d: [UInt8] = Array("MThd".utf8)
+    d += smfBE32(6)
+    d += smfBE16(format)
+    d += smfBE16(tracks.count)
+    d += smfBE16(division)
+    for t in tracks {
+        d += Array("MTrk".utf8)
+        d += smfBE32(t.count)
+        d += t
+    }
+    return Data(d)
+}
+
+private func smfTwoNoteTrack() -> [UInt8] {
+    // 480 PPQ, 120 BPM (500000 us/qn): note 60 at tick 0..480, note 64 at tick 480..720 (vel 0 off)
+    return [
+        0x00, 0x90, 0x3C, 0x64,
+        0x83, 0x60, 0x80, 0x3C, 0x00,   // delta 480
+        0x00, 0x90, 0x40, 0x50,
+        0x81, 0x70, 0x90, 0x40, 0x00,   // delta 240
+        0x00, 0xFF, 0x2F, 0x00
+    ]
+}
+
+private func smfTempoTrack(usPerQuarter: Int = 500_000) -> [UInt8] {
+    return [
+        0x00, 0xFF, 0x03, 0x04, 0x4C, 0x65, 0x61, 0x64,   // track name "Lead"
+        0x00, 0xFF, 0x51, 0x03, UInt8((usPerQuarter >> 16) & 0xFF), UInt8((usPerQuarter >> 8) & 0xFF), UInt8(usPerQuarter & 0xFF),
+        0x00, 0xFF, 0x58, 0x04, 0x04, 0x02, 0x24, 0x08,   // 4/4
+        0x00, 0xFF, 0x2F, 0x00
+    ]
+}
+
+final class LogicMediaV05Tests: XCTestCase {
+    func testSMFParserSummarizesType1File() throws {
+        let data = smfData(format: 1, division: 480, tracks: [smfTempoTrack(), smfTwoNoteTrack()])
+        let summary = try XCTUnwrap(SMFFileParser.summarize(data: data, path: "Media/MIDI/lead.mid"))
+        XCTAssertEqual(summary.format, "smf_type1")
+        XCTAssertEqual(summary.ticksPerQuarterNote, 480)
+        XCTAssertEqual(summary.trackCount, 2)
+        XCTAssertEqual(summary.totalNotes, 2)
+        XCTAssertEqual(summary.tempos.count, 1)
+        XCTAssertEqual(summary.tempos[0].bpm, 120.0, accuracy: 0.0001)
+        XCTAssertEqual(summary.tempos[0].seconds, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(summary.timeSignatures.count, 1)
+        XCTAssertEqual(summary.timeSignatures[0].numerator, 4)
+        XCTAssertEqual(summary.timeSignatures[0].denominator, 4)
+        let lead = summary.tracks[0]
+        XCTAssertEqual(lead.name, "Lead")
+        XCTAssertEqual(lead.noteCount, 0)
+        let notes = summary.tracks[1]
+        XCTAssertEqual(notes.noteCount, 2)
+        XCTAssertEqual(notes.minPitch, 60)
+        XCTAssertEqual(notes.maxPitch, 64)
+        XCTAssertEqual(notes.channels, [1])
+        XCTAssertEqual(notes.firstNoteSeconds ?? -1, 0.0, accuracy: 0.0001)
+        // tick 720 at 480 ppq / 120 bpm = 1.5 beats = 0.75 s
+        XCTAssertEqual(notes.lastNoteEndSeconds ?? -1, 0.75, accuracy: 0.0001)
+        XCTAssertEqual(summary.durationSeconds ?? -1, 0.75, accuracy: 0.0001)
+    }
+
+    func testSMFTempoChangeAffectsSecondsConversion() throws {
+        // Tempo 120 at tick 0, then 60 BPM at tick 480: note 480..960 spans 0.5 s + 1.0 s.
+        let tempoChange: [UInt8] = [
+            0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20,
+            0x83, 0x60, 0xFF, 0x51, 0x03, 0x0F, 0x42, 0x40,
+            0x00, 0xFF, 0x2F, 0x00
+        ]
+        let notes: [UInt8] = [
+            0x83, 0x60, 0x90, 0x3C, 0x64,   // note on at tick 480
+            0x83, 0x60, 0x80, 0x3C, 0x00,   // off at tick 960
+            0x00, 0xFF, 0x2F, 0x00
+        ]
+        let data = smfData(format: 1, division: 480, tracks: [tempoChange, notes])
+        let summary = try XCTUnwrap(SMFFileParser.summarize(data: data, path: "Media/tempo.mid"))
+        XCTAssertEqual(summary.tempos.count, 2)
+        XCTAssertEqual(summary.tempos[0].bpm, 120.0, accuracy: 0.0001)
+        XCTAssertEqual(summary.tempos[1].bpm, 60.0, accuracy: 0.0001)
+        XCTAssertEqual(summary.tempos[1].seconds, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(summary.tracks[1].firstNoteSeconds ?? -1, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(summary.tracks[1].lastNoteEndSeconds ?? -1, 1.5, accuracy: 0.0001)
+    }
+
+    func testSMFSMPTEDivisionUsesTicksPerSecond() throws {
+        // 0xE7 = -25 fps, 0x28 = 40 ticks/frame -> 1000 ticks/second
+        let data = smfData(format: 0, division: 0xE728, tracks: [[
+            0x00, 0x90, 0x3C, 0x64,
+            0x87, 0x68, 0x80, 0x3C, 0x00,   // delta 1000 ticks
+            0x00, 0xFF, 0x2F, 0x00
+        ]])
+        let summary = try XCTUnwrap(SMFFileParser.summarize(data: data, path: "smpte.mid"))
+        XCTAssertNil(summary.ticksPerQuarterNote)
+        XCTAssertNotNil(summary.smpteDivision)
+        XCTAssertEqual(summary.tracks[0].lastNoteEndSeconds ?? -1, 1.0, accuracy: 0.0001)
+    }
+
+    func testSMFInvalidAndTruncatedDataReturnsNil() {
+        XCTAssertNil(SMFFileParser.summarize(data: Data("not a midi file".utf8), path: "broken.mid"))
+        let valid = smfData(format: 0, division: 480, tracks: [smfTwoNoteTrack()])
+        XCTAssertNil(SMFFileParser.summarize(data: valid.prefix(valid.count / 2), path: "truncated.mid"))
+        XCTAssertNil(SMFFileParser.summarize(data: Data(), path: "empty.mid"))
+    }
+
+    private func addMediaFixture(to bundle: URL) throws {
+        let fm = FileManager.default
+        let mediaAudio = bundle.appendingPathComponent("Media/Audio Files", isDirectory: true)
+        let mediaMidi = bundle.appendingPathComponent("Media/MIDI", isDirectory: true)
+        try fm.createDirectory(at: mediaAudio, withIntermediateDirectories: true)
+        try fm.createDirectory(at: mediaMidi, withIntermediateDirectories: true)
+        try Data("RIFF____WAVEfmt ".utf8).write(to: mediaAudio.appendingPathComponent("vocal.wav"))
+        try Data([0x47, 0x49]).write(to: mediaAudio.appendingPathComponent("notes.txt"))
+        try smfData(format: 1, division: 480, tracks: [smfTempoTrack(), smfTwoNoteTrack()]).write(to: mediaMidi.appendingPathComponent("lead.mid"))
+        try Data("this is not a midi file".utf8).write(to: mediaMidi.appendingPathComponent("broken.mid"))
+        try smfData(format: 0, division: 480, tracks: [smfTwoNoteTrack()]).write(to: bundle.appendingPathComponent("Alternatives/000/extra.midi"))
+    }
+
+    func testLogicXBundleListsMediaAndSummarizesBundledMIDI() throws {
+        let bundle = makeLogicFixture()
+        try addMediaFixture(to: bundle)
+        let session = try LogicProjectParser.parse(bundleURL: bundle)
+        let media = try XCTUnwrap(session.mediaFiles)
+        XCTAssertEqual(session.mediaFilesTruncated, false)
+        let paths = media.map { $0.path }
+        XCTAssertTrue(paths.contains("Media/Audio Files/vocal.wav"))
+        XCTAssertTrue(paths.contains("Media/Audio Files/notes.txt"))
+        XCTAssertTrue(paths.contains("Media/MIDI/lead.mid"))
+        XCTAssertTrue(paths.contains("Media/MIDI/broken.mid"))
+        XCTAssertTrue(paths.contains("Alternatives/000/extra.midi"))
+        let wav = try XCTUnwrap(media.first { $0.name == "vocal.wav" })
+        XCTAssertEqual(wav.kind, "audio")
+        XCTAssertEqual(wav.sizeBytes ?? -1, 16)
+        XCTAssertEqual(media.first { $0.name == "notes.txt" }?.kind, "other")
+        XCTAssertEqual(media.first { $0.name == "lead.mid" }?.kind, "midi")
+
+        let midi = try XCTUnwrap(session.bundledMidi)
+        XCTAssertEqual(midi.map { $0.path }, ["Alternatives/000/extra.midi", "Media/MIDI/lead.mid"])
+        let lead = try XCTUnwrap(midi.first { $0.path == "Media/MIDI/lead.mid" })
+        XCTAssertEqual(lead.totalNotes, 2)
+        XCTAssertEqual(lead.tempos.first?.bpm ?? -1, 120.0, accuracy: 0.0001)
+        // Broken SMF is listed in media but skipped from summaries with a warning.
+        XCTAssertTrue(session.warnings.contains { $0.contains("broken.mid") && $0.contains("해석하지 못했습니다") })
+        // JSON exposes media / bundled_midi sections.
+        let daw = session.dawJSONObject(detail: "summary", trackFilter: nil)
+        let mediaJSON = daw["media"] as? [String: Any]
+        XCTAssertEqual(mediaJSON?["count"] as? Int, media.count)
+        XCTAssertEqual(mediaJSON?["midi_count"] as? Int, 3)
+        let midiJSON = daw["bundled_midi"] as? [String: Any]
+        XCTAssertEqual(midiJSON?["count"] as? Int, 2)
+        XCTAssertEqual(midiJSON?["total_notes"] as? Int, 4)
+    }
+
+    func testLogicXSymlinkOutsideBundleIsNotListedOrRead() throws {
+        let bundle = makeLogicFixture()
+        try addMediaFixture(to: bundle)
+        let outside = makeTempDirectory().appendingPathComponent("outside.mid")
+        try smfData(format: 0, division: 480, tracks: [smfTwoNoteTrack()]).write(to: outside)
+        let link = bundle.appendingPathComponent("Media/MIDI/link.mid")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        let session = try LogicProjectParser.parse(bundleURL: bundle)
+        let paths = (session.mediaFiles ?? []).map { $0.path }
+        XCTAssertFalse(paths.contains("Media/MIDI/link.mid"))
+        let midiPaths = (session.bundledMidi ?? []).map { $0.path }
+        XCTAssertFalse(midiPaths.contains { $0.contains("link.mid") })
+    }
+
+    func testLogicXWithoutMediaStillHasEmptySections() throws {
+        let bundle = makeLogicFixture()
+        let session = try LogicProjectParser.parse(bundleURL: bundle)
+        XCTAssertEqual(session.mediaFiles?.count, 0)
+        XCTAssertEqual(session.bundledMidi?.count, 0)
+    }
+}

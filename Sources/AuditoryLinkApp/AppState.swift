@@ -30,6 +30,10 @@ final class AppState: ObservableObject {
     @Published var selectedProcessPID: Int32? = nil
     @Published var endpointText: String = ""
     @Published var lastError: String? = nil
+    // v0.5: recipient registry state for the menu bar recipients editor.
+    @Published var recipientRegistry: RecipientRegistry = RecipientRegistry()
+    @Published var newRecipientAlias: String = ""
+    @Published var recipientNotice: String? = nil
 
     let homeDirectory: URL
     var server: AuditoryLinkServer?
@@ -101,6 +105,7 @@ final class AppState: ObservableObject {
             self.server = s
             endpointText = "127.0.0.1:\(port)"
             policyMode = s.policy.mode
+            recipientRegistry = s.recipients
         } catch {
             displayState = .error
             stateDetail = "로컬 서버를 시작하지 못했습니다: \(error)"
@@ -246,6 +251,53 @@ final class AppState: ObservableObject {
     }
 
     // MARK: - Policy / consent
+
+    // MARK: - Recipient registry (v0.5)
+
+    /// Re-reads the registry from disk/env and pushes it to the running server.
+    func reloadRecipients(notice: String? = nil) {
+        let loaded = RecipientRegistry.load(home: homeDirectory)
+        server?.updateRecipients(loaded)
+        recipientRegistry = loaded
+        recipientNotice = notice
+    }
+
+    func saveRecipients(requireRegistered: Bool, aliases: [String]) {
+        do {
+            try RecipientRegistry.save(home: homeDirectory, registered: aliases, requireRegistered: requireRegistered)
+        } catch {
+            recipientNotice = "수신처 설정을 저장하지 못했습니다: \(error.localizedDescription)"
+            return
+        }
+        reloadRecipients(notice: "수신처 설정을 저장했습니다")
+    }
+
+    func setRequireRegistered(_ on: Bool) {
+        guard !recipientRegistry.environmentOverridden else { return }
+        saveRecipients(requireRegistered: on, aliases: recipientRegistry.registered)
+    }
+
+    func addRecipientAlias() {
+        guard !recipientRegistry.environmentOverridden else { return }
+        let raw = newRecipientAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        let alias = RecipientRegistry.normalize(raw)
+        guard !alias.isEmpty, alias != "unknown-client" else {
+            recipientNotice = "사용할 수 없는 별칭입니다: \(raw)"
+            return
+        }
+        newRecipientAlias = ""
+        if recipientRegistry.registered.contains(alias) { return }
+        var aliases = recipientRegistry.registered
+        aliases.append(alias)
+        saveRecipients(requireRegistered: recipientRegistry.requireRegistered, aliases: aliases)
+    }
+
+    func removeRecipientAlias(_ alias: String) {
+        guard !recipientRegistry.environmentOverridden else { return }
+        let aliases = recipientRegistry.registered.filter { $0 != alias }
+        saveRecipients(requireRegistered: recipientRegistry.requireRegistered, aliases: aliases)
+    }
 
     func setMeasureOnly(_ measureOnly: Bool) {
         let mode: SharingPolicyMode = measureOnly ? .measureOnly : .approvalRequired

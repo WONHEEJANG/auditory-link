@@ -210,8 +210,10 @@ public struct DAWPluginParameter: Equatable {
     public var maxValue: Double?
     public var defaultValue: Double?
     public var unit: String?
+    /// v0.5: value normalized into 0..1 over [minValue, maxValue] when both bounds are known.
+    public var normalizedValue: Double?
 
-    public init(index: Int, name: String, value: Double? = nil, minValue: Double? = nil, maxValue: Double? = nil, defaultValue: Double? = nil, unit: String? = nil) {
+    public init(index: Int, name: String, value: Double? = nil, minValue: Double? = nil, maxValue: Double? = nil, defaultValue: Double? = nil, unit: String? = nil, normalizedValue: Double? = nil) {
         self.index = index
         self.name = name
         self.value = value
@@ -219,6 +221,7 @@ public struct DAWPluginParameter: Equatable {
         self.maxValue = maxValue
         self.defaultValue = defaultValue
         self.unit = unit
+        self.normalizedValue = normalizedValue
     }
 
     public var jsonObject: [String: Any] {
@@ -228,6 +231,7 @@ public struct DAWPluginParameter: Equatable {
         obj["max"] = maxValue.map { alRound($0, 6) as Any } ?? NSNull()
         obj["default"] = defaultValue.map { alRound($0, 6) as Any } ?? NSNull()
         obj["unit"] = unit ?? NSNull()
+        obj["normalized"] = normalizedValue.map { alRound($0, 6) as Any } ?? NSNull()
         return obj
     }
 }
@@ -371,8 +375,14 @@ public struct DAWClip: Equatable {
     public var sourceFile: String?
     public var color: String?
     public var notes: [DAWNote]
+    /// v0.5 (Ableton): WarpMode enum value (0 Beats, 1 Tones, 2 Texture, 3 Re-Pitch, 4 Complex, 6 Complex Pro).
+    public var warpMode: Double?
+    /// v0.5 (Ableton): source sample pitch shift in semitones (PitchCoarse + PitchFine/100).
+    public var pitchSemitones: Double?
+    /// v0.5 (Ableton): SampleRef DefaultSampleRate of the clip's audio source, when present.
+    public var sampleRateHz: Double?
 
-    public init(id: String, name: String, type: String, startBeat: Double? = nil, lengthBeats: Double? = nil, startSeconds: Double? = nil, lengthSeconds: Double? = nil, muted: Bool = false, looped: Bool? = nil, location: String = "arrangement", sourceFile: String? = nil, color: String? = nil, notes: [DAWNote] = []) {
+    public init(id: String, name: String, type: String, startBeat: Double? = nil, lengthBeats: Double? = nil, startSeconds: Double? = nil, lengthSeconds: Double? = nil, muted: Bool = false, looped: Bool? = nil, location: String = "arrangement", sourceFile: String? = nil, color: String? = nil, notes: [DAWNote] = [], warpMode: Double? = nil, pitchSemitones: Double? = nil, sampleRateHz: Double? = nil) {
         self.id = id
         self.name = name
         self.type = type
@@ -386,6 +396,9 @@ public struct DAWClip: Equatable {
         self.sourceFile = sourceFile
         self.color = color
         self.notes = notes
+        self.warpMode = warpMode
+        self.pitchSemitones = pitchSemitones
+        self.sampleRateHz = sampleRateHz
     }
 
     public var noteCount: Int { return notes.count }
@@ -406,6 +419,9 @@ public struct DAWClip: Equatable {
         obj["looped"] = looped.map { $0 as Any } ?? NSNull()
         obj["source_file"] = sourceFile ?? NSNull()
         obj["color"] = color ?? NSNull()
+        obj["warp_mode"] = warpMode.map { alRound($0, 4) as Any } ?? NSNull()
+        obj["pitch_semitones"] = pitchSemitones.map { alRound($0, 4) as Any } ?? NSNull()
+        obj["sample_rate_hz"] = sampleRateHz.map { alRound($0, 2) as Any } ?? NSNull()
         return obj
     }
 }
@@ -505,8 +521,13 @@ public struct DAWTrack: Equatable {
     public var automation: [DAWAutomationLane]
     /// Live meter peak in dB (when a live bridge reports it); nil for file-only snapshots.
     public var peakDb: Double?
+    /// v0.5 (Ableton): track freeze state.
+    public var frozen: Bool?
+    /// v0.5 (Ableton): TrackDelay/Value (seconds, or samples when `trackDelaySampleBased` is true).
+    public var trackDelayRaw: Double?
+    public var trackDelaySampleBased: Bool?
 
-    public init(id: String, index: Int, name: String, type: String, muted: Bool = false, soloed: Bool = false, armed: Bool = false, volumeDb: Double? = nil, volumeRaw: Double? = nil, pan: Double? = nil, color: String? = nil, inputRouting: String? = nil, outputRouting: String? = nil, parentId: String? = nil, folderDepth: Int? = nil, sends: [DAWSend] = [], plugins: [DAWPlugin] = [], clips: [DAWClip] = [], automation: [DAWAutomationLane] = [], peakDb: Double? = nil) {
+    public init(id: String, index: Int, name: String, type: String, muted: Bool = false, soloed: Bool = false, armed: Bool = false, volumeDb: Double? = nil, volumeRaw: Double? = nil, pan: Double? = nil, color: String? = nil, inputRouting: String? = nil, outputRouting: String? = nil, parentId: String? = nil, folderDepth: Int? = nil, sends: [DAWSend] = [], plugins: [DAWPlugin] = [], clips: [DAWClip] = [], automation: [DAWAutomationLane] = [], peakDb: Double? = nil, frozen: Bool? = nil, trackDelayRaw: Double? = nil, trackDelaySampleBased: Bool? = nil) {
         self.id = id
         self.index = index
         self.name = name
@@ -527,6 +548,9 @@ public struct DAWTrack: Equatable {
         self.clips = clips
         self.automation = automation
         self.peakDb = peakDb
+        self.frozen = frozen
+        self.trackDelayRaw = trackDelayRaw
+        self.trackDelaySampleBased = trackDelaySampleBased
     }
 
     public var alias: String {
@@ -584,6 +608,9 @@ public struct DAWTrack: Equatable {
         obj["parent_id"] = parentId ?? NSNull()
         obj["folder_depth"] = folderDepth.map { $0 as Any } ?? NSNull()
         obj["peak_db"] = peakDb.map { alRound($0, 2) as Any } ?? NSNull()
+        obj["frozen"] = frozen.map { $0 as Any } ?? NSNull()
+        obj["track_delay_raw"] = trackDelayRaw.map { alRound($0, 4) as Any } ?? NSNull()
+        obj["track_delay_is_sample_based"] = trackDelaySampleBased.map { $0 as Any } ?? NSNull()
         if detail == "full" {
             obj["plugins"] = plugins.map { $0.jsonObject() }
             obj["sends"] = sends.map { $0.jsonObject }
@@ -659,6 +686,260 @@ public struct DAWAdapterProbe {
     }
 }
 
+// MARK: - v0.5: tempo map, media files, bundled MIDI summaries
+
+/// One tempo-map segment start (piecewise-constant tempo between consecutive points).
+public struct DAWTempoPoint: Equatable {
+    public var timeSeconds: Double
+    public var beat: Double
+    public var bpm: Double
+    public var shape: Int?
+
+    public init(timeSeconds: Double, beat: Double, bpm: Double, shape: Int? = nil) {
+        self.timeSeconds = timeSeconds
+        self.beat = beat
+        self.bpm = bpm
+        self.shape = shape
+    }
+
+    public var jsonObject: [String: Any] {
+        var obj: [String: Any] = [
+            "time_seconds": alRound(timeSeconds, 4),
+            "beat": alRound(beat, 6),
+            "bpm": alRound(bpm, 4)
+        ]
+        obj["shape"] = shape.map { $0 as Any } ?? NSNull()
+        return obj
+    }
+}
+
+/// Piecewise-constant tempo map. Segments start at each point's `timeSeconds` with `bpm`
+/// until the next point (the last point extends indefinitely). `points` is always non-empty,
+/// sorted by time, and starts at time 0.
+public struct DAWTempoMap: Equatable {
+    public let points: [DAWTempoPoint]
+
+    public init(baseBpm: Double, rawPoints: [(time: Double, bpm: Double, shape: Int?)]) {
+        let fallback = (baseBpm.isFinite && baseBpm > 0) ? baseBpm : 120.0
+        var cleaned: [(time: Double, bpm: Double, shape: Int?)] = []
+        for p in rawPoints {
+            guard p.time.isFinite, p.time >= 0, p.bpm.isFinite, p.bpm > 0 else { continue }
+            cleaned.append(p)
+        }
+        cleaned.sort { $0.time < $1.time }
+        // Last point at a given time wins; first segment always starts at 0.
+        var dedup: [(time: Double, bpm: Double, shape: Int?)] = []
+        for p in cleaned {
+            if let last = dedup.last, last.time == p.time {
+                dedup[dedup.count - 1] = p
+            } else {
+                dedup.append(p)
+            }
+        }
+        if dedup.isEmpty || dedup[0].time > 0 {
+            dedup.insert((time: 0, bpm: fallback, shape: nil), at: 0)
+        }
+        var out: [DAWTempoPoint] = []
+        var beat = 0.0
+        for (i, p) in dedup.enumerated() {
+            if i > 0 {
+                let prev = dedup[i - 1]
+                beat += (p.time - prev.time) * prev.bpm / 60.0
+            }
+            out.append(DAWTempoPoint(timeSeconds: p.time, beat: beat, bpm: p.bpm, shape: p.shape))
+        }
+        self.points = out
+    }
+
+    public init(points: [DAWTempoPoint]) {
+        let base = points.first(where: { $0.timeSeconds == 0 })?.bpm ?? 120.0
+        self.init(baseBpm: base, rawPoints: points.map { (time: $0.timeSeconds, bpm: $0.bpm, shape: $0.shape) })
+    }
+
+    public var baseBpm: Double { points.first?.bpm ?? 120.0 }
+    public var isSingleTempo: Bool { points.count <= 1 }
+
+    /// Seconds -> beats by integrating tempo over the elapsed time.
+    public func beats(fromSeconds s: Double) -> Double {
+        guard let first = points.first else { return s * 120.0 / 60.0 }
+        var beats = 0.0
+        if s <= first.timeSeconds {
+            return first.beat + (s - first.timeSeconds) * first.bpm / 60.0
+        }
+        for i in 0..<points.count {
+            let p = points[i]
+            if i + 1 < points.count {
+                let next = points[i + 1]
+                if s >= next.timeSeconds {
+                    beats = next.beat
+                    continue
+                }
+                return p.beat + (s - p.timeSeconds) * p.bpm / 60.0
+            }
+            return p.beat + (s - p.timeSeconds) * p.bpm / 60.0
+        }
+        return beats
+    }
+
+    /// Beats -> seconds (inverse of beats(fromSeconds:)).
+    public func seconds(fromBeats b: Double) -> Double {
+        guard let first = points.first else { return b * 60.0 / 120.0 }
+        if b <= first.beat {
+            return first.timeSeconds + (b - first.beat) * 60.0 / first.bpm
+        }
+        for i in 0..<points.count {
+            let p = points[i]
+            if i + 1 < points.count {
+                let next = points[i + 1]
+                if b >= next.beat {
+                    continue
+                }
+                return p.timeSeconds + (b - p.beat) * 60.0 / p.bpm
+            }
+            return p.timeSeconds + (b - p.beat) * 60.0 / p.bpm
+        }
+        return first.timeSeconds
+    }
+}
+
+/// One media file listed from a `.logicx` bundle (relative path inside the bundle).
+public struct DAWMediaFile: Equatable {
+    public var path: String
+    public var name: String
+    /// "audio" | "midi" | "other"
+    public var kind: String
+    public var sizeBytes: Int?
+
+    public init(path: String, name: String, kind: String, sizeBytes: Int? = nil) {
+        self.path = path
+        self.name = name
+        self.kind = kind
+        self.sizeBytes = sizeBytes
+    }
+
+    public var jsonObject: [String: Any] {
+        var obj: [String: Any] = ["path": path, "name": name, "kind": kind]
+        obj["size_bytes"] = sizeBytes.map { $0 as Any } ?? NSNull()
+        return obj
+    }
+}
+
+/// Per-track summary of a Standard MIDI File found inside a `.logicx` bundle.
+public struct DAWMidiTrackSummary: Equatable {
+    public var index: Int
+    public var name: String?
+    public var eventCount: Int
+    public var noteCount: Int
+    public var minPitch: Int?
+    public var maxPitch: Int?
+    public var channels: [Int]
+    public var firstNoteSeconds: Double?
+    public var lastNoteEndSeconds: Double?
+
+    public init(index: Int, name: String? = nil, eventCount: Int = 0, noteCount: Int = 0, minPitch: Int? = nil, maxPitch: Int? = nil, channels: [Int] = [], firstNoteSeconds: Double? = nil, lastNoteEndSeconds: Double? = nil) {
+        self.index = index
+        self.name = name
+        self.eventCount = eventCount
+        self.noteCount = noteCount
+        self.minPitch = minPitch
+        self.maxPitch = maxPitch
+        self.channels = channels
+        self.firstNoteSeconds = firstNoteSeconds
+        self.lastNoteEndSeconds = lastNoteEndSeconds
+    }
+
+    public var jsonObject: [String: Any] {
+        var obj: [String: Any] = ["index": index, "event_count": eventCount, "note_count": noteCount, "channels": channels]
+        obj["name"] = name ?? NSNull()
+        obj["min_pitch"] = minPitch.map { $0 as Any } ?? NSNull()
+        obj["max_pitch"] = maxPitch.map { $0 as Any } ?? NSNull()
+        obj["first_note_seconds"] = firstNoteSeconds.map { alRound($0, 4) as Any } ?? NSNull()
+        obj["last_note_end_seconds"] = lastNoteEndSeconds.map { alRound($0, 4) as Any } ?? NSNull()
+        return obj
+    }
+}
+
+public struct DAWMidiTempoEvent: Equatable {
+    public var tick: Int
+    public var seconds: Double
+    public var bpm: Double
+
+    public init(tick: Int, seconds: Double, bpm: Double) {
+        self.tick = tick
+        self.seconds = seconds
+        self.bpm = bpm
+    }
+
+    public var jsonObject: [String: Any] {
+        return ["tick": tick, "seconds": alRound(seconds, 4), "bpm": alRound(bpm, 4)]
+    }
+}
+
+public struct DAWMidiTimeSignature: Equatable {
+    public var tick: Int
+    public var seconds: Double
+    public var numerator: Int
+    public var denominator: Int
+
+    public init(tick: Int, seconds: Double, numerator: Int, denominator: Int) {
+        self.tick = tick
+        self.seconds = seconds
+        self.numerator = numerator
+        self.denominator = denominator
+    }
+
+    public var jsonObject: [String: Any] {
+        return ["tick": tick, "seconds": alRound(seconds, 4), "numerator": numerator, "denominator": denominator]
+    }
+}
+
+/// Summary of a Standard MIDI File (.mid/.midi) found inside a `.logicx` bundle.
+public struct DAWBundledMidi: Equatable {
+    public var path: String
+    /// "smf_type0" | "smf_type1" | "smf_type2"
+    public var format: String
+    public var ticksPerQuarterNote: Int?
+    public var smpteDivision: String?
+    public var trackCount: Int
+    public var totalNotes: Int
+    public var durationSeconds: Double?
+    public var tempos: [DAWMidiTempoEvent]
+    public var timeSignatures: [DAWMidiTimeSignature]
+    public var tracks: [DAWMidiTrackSummary]
+
+    public init(path: String, format: String, ticksPerQuarterNote: Int? = nil, smpteDivision: String? = nil, trackCount: Int = 0, totalNotes: Int = 0, durationSeconds: Double? = nil, tempos: [DAWMidiTempoEvent] = [], timeSignatures: [DAWMidiTimeSignature] = [], tracks: [DAWMidiTrackSummary] = []) {
+        self.path = path
+        self.format = format
+        self.ticksPerQuarterNote = ticksPerQuarterNote
+        self.smpteDivision = smpteDivision
+        self.trackCount = trackCount
+        self.totalNotes = totalNotes
+        self.durationSeconds = durationSeconds
+        self.tempos = tempos
+        self.timeSignatures = timeSignatures
+        self.tracks = tracks
+    }
+
+    public var jsonObject: [String: Any] {
+        var obj: [String: Any] = [
+            "path": path,
+            "format": format,
+            "track_count": trackCount,
+            "total_notes": totalNotes,
+            "tempo_count": tempos.count,
+            "time_signature_count": timeSignatures.count,
+            "tracks": tracks.map { $0.jsonObject }
+        ]
+        obj["ticks_per_quarter_note"] = ticksPerQuarterNote.map { $0 as Any } ?? NSNull()
+        obj["smpte_division"] = smpteDivision ?? NSNull()
+        obj["duration_seconds"] = durationSeconds.map { alRound($0, 4) as Any } ?? NSNull()
+        // Tempo / signature lists are capped in JSON output to keep responses small.
+        obj["tempos"] = Array(tempos.prefix(64)).map { $0.jsonObject }
+        obj["time_signatures"] = Array(timeSignatures.prefix(64)).map { $0.jsonObject }
+        return obj
+    }
+}
+
 public struct DAWSession: Equatable {
     public var adapterId: String
     public var dawName: String
@@ -670,6 +951,8 @@ public struct DAWSession: Equatable {
     public var projectPath: String?
     public var projectFormat: String?
     public var tempoBpm: Double?
+    /// v0.5: piecewise tempo map (empty when the adapter only knows a single tempo).
+    public var tempoMap: [DAWTempoPoint]
     public var timeSignature: DAWTimeSignature?
     public var sampleRateHz: Double?
     public var playhead: DAWPlayhead?
@@ -680,8 +963,13 @@ public struct DAWSession: Equatable {
     public var tracks: [DAWTrack]
     public var transport: DAWTransportInfo?
     public var warnings: [String]
+    /// v0.5: Logic `.logicx` bundle media file listing (nil when the adapter does not emit it).
+    public var mediaFiles: [DAWMediaFile]?
+    public var mediaFilesTruncated: Bool?
+    /// v0.5: summaries of Standard MIDI Files found inside a `.logicx` bundle.
+    public var bundledMidi: [DAWBundledMidi]?
 
-    public init(adapterId: String, dawName: String, dawVersion: String? = nil, source: String, live: Bool = false, projectName: String? = nil, projectPath: String? = nil, projectFormat: String? = nil, tempoBpm: Double? = nil, timeSignature: DAWTimeSignature? = nil, sampleRateHz: Double? = nil, playhead: DAWPlayhead? = nil, selection: DAWRange? = nil, loop: DAWLoopInfo? = nil, markers: [DAWMarker] = [], master: DAWTrack? = nil, tracks: [DAWTrack] = [], transport: DAWTransportInfo? = nil, warnings: [String] = []) {
+    public init(adapterId: String, dawName: String, dawVersion: String? = nil, source: String, live: Bool = false, projectName: String? = nil, projectPath: String? = nil, projectFormat: String? = nil, tempoBpm: Double? = nil, timeSignature: DAWTimeSignature? = nil, sampleRateHz: Double? = nil, playhead: DAWPlayhead? = nil, selection: DAWRange? = nil, loop: DAWLoopInfo? = nil, markers: [DAWMarker] = [], master: DAWTrack? = nil, tracks: [DAWTrack] = [], transport: DAWTransportInfo? = nil, warnings: [String] = [], tempoMap: [DAWTempoPoint] = [], mediaFiles: [DAWMediaFile]? = nil, mediaFilesTruncated: Bool? = nil, bundledMidi: [DAWBundledMidi]? = nil) {
         self.adapterId = adapterId
         self.dawName = dawName
         self.dawVersion = dawVersion
@@ -691,6 +979,7 @@ public struct DAWSession: Equatable {
         self.projectPath = projectPath
         self.projectFormat = projectFormat
         self.tempoBpm = tempoBpm
+        self.tempoMap = tempoMap
         self.timeSignature = timeSignature
         self.sampleRateHz = sampleRateHz
         self.playhead = playhead
@@ -701,14 +990,23 @@ public struct DAWSession: Equatable {
         self.tracks = tracks
         self.transport = transport
         self.warnings = warnings
+        self.mediaFiles = mediaFiles
+        self.mediaFilesTruncated = mediaFilesTruncated
+        self.bundledMidi = bundledMidi
     }
 
     public func beats(fromSeconds seconds: Double) -> Double? {
+        if tempoMap.count > 1 {
+            return DAWTempoMap(points: tempoMap).beats(fromSeconds: seconds)
+        }
         guard let bpm = tempoBpm, bpm > 0 else { return nil }
         return seconds * bpm / 60.0
     }
 
     public func seconds(fromBeats beats: Double) -> Double? {
+        if tempoMap.count > 1 {
+            return DAWTempoMap(points: tempoMap).seconds(fromBeats: beats)
+        }
         guard let bpm = tempoBpm, bpm > 0 else { return nil }
         return beats * 60.0 / bpm
     }
@@ -741,6 +1039,7 @@ public struct DAWSession: Equatable {
         obj["project_path"] = projectPath ?? NSNull()
         obj["format"] = projectFormat ?? NSNull()
         obj["tempo_bpm"] = tempoBpm.map { alRound($0, 4) as Any } ?? NSNull()
+        obj["tempo_map"] = tempoMap.isEmpty ? NSNull() : tempoMap.map { $0.jsonObject }
         obj["time_signature"] = timeSignature?.jsonObject ?? NSNull()
         obj["sample_rate_hz"] = sampleRateHz.map { alRound($0, 2) as Any } ?? NSNull()
         obj["playhead"] = playhead?.jsonObject ?? NSNull()
@@ -748,6 +1047,23 @@ public struct DAWSession: Equatable {
         obj["loop"] = loop?.jsonObject ?? NSNull()
         obj["master"] = master.map { $0.jsonObject(detail: "full", includeAutomationPoints: includeAutomationPoints, maxAutomationPoints: maxAutomationPoints) } ?? NSNull()
         obj["transport"] = transport?.jsonObject ?? NSNull()
+        if let media = mediaFiles {
+            obj["media"] = [
+                "count": media.count,
+                "audio_count": media.filter { $0.kind == "audio" }.count,
+                "midi_count": media.filter { $0.kind == "midi" }.count,
+                "other_count": media.filter { $0.kind == "other" }.count,
+                "truncated": mediaFilesTruncated ?? false,
+                "files": media.map { $0.jsonObject }
+            ] as [String: Any]
+        }
+        if let midi = bundledMidi {
+            obj["bundled_midi"] = [
+                "count": midi.count,
+                "total_notes": midi.reduce(0) { $0 + $1.totalNotes },
+                "files": midi.map { $0.jsonObject }
+            ] as [String: Any]
+        }
         return obj
     }
 }
@@ -846,7 +1162,7 @@ public enum DAWDataCapabilities {
     ]
 
     public static let reaper: [String] = [
-        "session_globals", "tempo", "time_signature", "sample_rate", "playhead", "selection", "loop",
+        "session_globals", "tempo", "tempo_map", "time_signature", "sample_rate", "playhead", "selection", "loop",
         "markers", "master_bus", "tracks", "track_routing", "plugins", "plugin_parameters",
         "sends", "clips", "midi_notes", "automation"
     ]
@@ -860,7 +1176,7 @@ public enum DAWDataCapabilities {
     public static let abletonLive: [String] = ableton + ["live_transport"]
 
     public static let logic: [String] = [
-        "session_globals", "tempo", "time_signature", "sample_rate", "tracks"
+        "session_globals", "tempo", "time_signature", "sample_rate", "tracks", "media", "bundled_midi"
     ]
 
     public static let proTools: [String] = [

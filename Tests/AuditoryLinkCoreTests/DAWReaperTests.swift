@@ -560,3 +560,216 @@ final class REAPERAdapterLiveTests: XCTestCase {
         XCTAssertFalse(noneResult.probe.connected)
     }
 }
+
+// MARK: - v0.5: REAPER tempo map (TEMPOENVEX)
+
+final class REAPERTempoMapTests: XCTestCase {
+    private let tempoMapFixture = """
+    <REAPER_PROJECT 0.1 "7.16/macOS-arm64" 1766225573
+      TITLE "Tempo Map"
+      TEMPO 120 4 4
+      SAMPLERATE 48000 1 0
+      CURSOR 10
+      SELECTION 2 6
+      LOOP 0
+      MASTER_VOLUME 1 0 1 -1 0
+      MARKER 1 4 "Drop" 0
+      <TEMPOENVEX
+        EGUID {77777777-7777-7777-7777-777777777777}
+        ACT 1 -1
+        VIS 0 1 1
+        ARM 0
+        DEFSHAPE 0 -1 -1
+        PT 0 120 0
+        PT 4 90 0
+        PT 8 140 0
+      >
+      <TRACK {11111111-1111-1111-1111-111111111111}
+        NAME "Piano"
+        VOLPAN 1 0 1 -1 0
+        MUTESOLO 0 0 0
+        TRACKID {11111111-1111-1111-1111-111111111111}
+        MAINSEND 1 0
+        <ITEM
+          POSITION 4
+          LENGTH 4
+          LOOP 0
+          MUTE 0 0
+          IGUID {44444444-4444-4444-4444-444444444441}
+          NAME "Tempo Clip"
+          <SOURCE MIDI
+            HASDATA 0 960 QN
+            E 0 90 3c 64
+            E 960 80 3c 00
+          >
+        >
+        <VOLENV2
+          EGUID {55555555-5555-5555-5555-555555555555}
+          ACT 1 -1
+          PT 4 1 0
+          PT 8 0.5 0
+        >
+      >
+    >
+    """
+
+    func testTempoEnvBuildsPiecewiseTempoMapAndConvertsTimes() throws {
+        let session = try REAPERProjectParser.parse(text: tempoMapFixture, filePath: "/tmp/tempomap.rpp")
+        XCTAssertEqual(session.tempoBpm ?? -1, 120.0, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap.count, 3)
+        // 0s @120, 4s @90 (8 beats), 8s @140 (8 + 6 = 14 beats)
+        XCTAssertEqual(session.tempoMap[0].timeSeconds, 0, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[0].beat, 0, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[0].bpm, 120, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[1].timeSeconds, 4, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[1].beat, 8, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[1].bpm, 90, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[2].timeSeconds, 8, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[2].beat, 14, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[2].bpm, 140, accuracy: 0.0001)
+
+        // CURSOR 10s -> 14 + 2 * 140 / 60
+        XCTAssertEqual(session.playhead?.seconds ?? -1, 10, accuracy: 0.0001)
+        XCTAssertEqual(session.playhead?.beat ?? -1, 18.6666667, accuracy: 0.0001)
+        // SELECTION 2..6 -> beats 4 .. (8 + 2 * 90 / 60 = 11)
+        XCTAssertEqual(session.selection?.startBeat ?? -1, 4, accuracy: 0.0001)
+        XCTAssertEqual(session.selection?.endBeat ?? -1, 11, accuracy: 0.0001)
+        // MARKER at 4s -> beat 8
+        XCTAssertEqual(session.markers.count, 1)
+        XCTAssertEqual(session.markers[0].positionBeats ?? -1, 8, accuracy: 0.0001)
+
+        // Clip POSITION 4 LENGTH 4 spans 90 BPM (8 -> 14 beats): length = 6 beats
+        let clip = session.tracks[0].clips[0]
+        XCTAssertEqual(clip.startBeat ?? -1, 8, accuracy: 0.0001)
+        XCTAssertEqual(clip.lengthBeats ?? -1, 6, accuracy: 0.0001)
+        XCTAssertEqual(clip.lengthSeconds ?? -1, 4, accuracy: 0.0001)
+
+        // MIDI note stays in musical beats (ticks/PPQ), independent of the tempo map.
+        let notes = clip.notes
+        XCTAssertEqual(notes.count, 1)
+        XCTAssertEqual(notes[0].startBeat, 8, accuracy: 0.0001)
+        XCTAssertEqual(notes[0].durationBeats, 1, accuracy: 0.0001)
+
+        // Automation envelope points convert seconds -> beats with the map: 4s -> 8, 8s -> 14.
+        let lane = session.tracks[0].automation[0]
+        XCTAssertEqual(lane.points.count, 2)
+        XCTAssertEqual(lane.points[0].timeBeats ?? -1, 8, accuracy: 0.0001)
+        XCTAssertEqual(lane.points[1].timeBeats ?? -1, 14, accuracy: 0.0001)
+    }
+
+    func testNoTempoEnvMatchesSingleTempoBehaviour() throws {
+        let session = try REAPERProjectParser.parse(text: reaperFixtureText)
+        // Existing fixture has no <TEMPOENVEX>: single point at 120 BPM, unchanged conversions.
+        XCTAssertEqual(session.tempoMap.count, 1)
+        XCTAssertEqual(session.tempoMap[0].bpm, 120, accuracy: 0.0001)
+        XCTAssertEqual(session.playhead?.beat ?? -1, 85.0, accuracy: 0.0001) // CURSOR 42.5s @120
+        let bass = try XCTUnwrap(session.tracks.first(where: { $0.name == "Bass Synth" }))
+        let midiClip = try XCTUnwrap(bass.clips.first(where: { $0.type == "midi" }))
+        XCTAssertEqual(midiClip.startBeat ?? -1, 4.0, accuracy: 0.0001)
+        XCTAssertEqual(midiClip.lengthBeats ?? -1, 8.0, accuracy: 0.0001)
+    }
+
+    func testSinglePointTempoEnvEqualsGlobalTempo() throws {
+        let text = """
+        <REAPER_PROJECT 0.1 "7.16/macOS-arm64" 1
+          TEMPO 100 4 4
+          CURSOR 6
+          <TEMPOENVEX
+            EGUID {77777777-7777-7777-7777-777777777771}
+            ACT 1 -1
+            PT 0 100 0
+          >
+        >
+        """
+        let session = try REAPERProjectParser.parse(text: text)
+        XCTAssertEqual(session.tempoMap.count, 1)
+        XCTAssertEqual(session.tempoMap[0].bpm, 100, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoBpm ?? -1, 100, accuracy: 0.0001)
+        XCTAssertEqual(session.playhead?.beat ?? -1, 10.0, accuracy: 0.0001) // 6s @100
+    }
+
+    func testInvalidAndUnsortedTempoPointsAreSanitized() throws {
+        let text = """
+        <REAPER_PROJECT 0.1 "7.16/macOS-arm64" 1
+          TEMPO 120 4 4
+          <TEMPOENVEX
+            EGUID {77777777-7777-7777-7777-777777777772}
+            PT 8 140 0
+            PT 4 0 0
+            PT 6 -20 0
+            PT nope 100 0
+            PT 0 120 0
+            PT 4 60 0
+          >
+        >
+        """
+        let session = try REAPERProjectParser.parse(text: text)
+        // Valid points: 0s@120 and 4s@60 (later duplicate at 4s wins); 0/-20/non-numeric skipped.
+        XCTAssertEqual(session.tempoMap.count, 2)
+        XCTAssertEqual(session.tempoMap[0].timeSeconds, 0, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[1].timeSeconds, 4, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[1].beat, 8, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[1].bpm, 60, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoBpm ?? -1, 120, accuracy: 0.0001)
+    }
+
+    func testTempoMapWithoutPointAtZeroUsesGlobalTempoFirstSegment() throws {
+        let text = """
+        <REAPER_PROJECT 0.1 "7.16/macOS-arm64" 1
+          TEMPO 120 4 4
+          CURSOR 5
+          <TEMPOENVEX
+            EGUID {77777777-7777-7777-7777-777777777773}
+            PT 2 150 0
+          >
+        >
+        """
+        let session = try REAPERProjectParser.parse(text: text)
+        XCTAssertEqual(session.tempoMap.count, 2)
+        XCTAssertEqual(session.tempoMap[0].timeSeconds, 0, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[0].bpm, 120, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[1].beat, 4, accuracy: 0.0001) // 2s @120
+        // 5s -> 4 + 3 * 150/60 = 11.5 beats
+        XCTAssertEqual(session.playhead?.beat ?? -1, 11.5, accuracy: 0.0001)
+    }
+}
+
+final class DAWTempoMapTests: XCTestCase {
+    func testInverseConversionsAndExtrapolation() {
+        let map = DAWTempoMap(baseBpm: 120, rawPoints: [(0, 120, nil), (4, 90, 0), (8, 140, nil)])
+        XCTAssertEqual(map.baseBpm, 120, accuracy: 0.0001)
+        XCTAssertFalse(map.isSingleTempo)
+        for s in [0.0, 1.5, 4.0, 5.0, 8.0, 10.25, 30.0] {
+            let b = map.beats(fromSeconds: s)
+            XCTAssertEqual(map.seconds(fromBeats: b), s, accuracy: 0.000001, "round-trip failed at \(s)s")
+        }
+        // Before the first point (negative time) extrapolates with the base tempo.
+        XCTAssertEqual(map.beats(fromSeconds: -1.0), -2.0, accuracy: 0.0001)
+        XCTAssertEqual(map.seconds(fromBeats: map.beats(fromSeconds: 12.0)), 12.0, accuracy: 0.000001)
+    }
+
+    func testEmptyAndInvalidPointsFallBackToBaseTempo() {
+        let map = DAWTempoMap(baseBpm: 100, rawPoints: [(-1, 90, nil), (2, 0, nil), (Double.infinity, 80, nil)])
+        XCTAssertEqual(map.points.count, 1)
+        XCTAssertTrue(map.isSingleTempo)
+        XCTAssertEqual(map.points[0].bpm, 100, accuracy: 0.0001)
+        XCTAssertEqual(map.beats(fromSeconds: 6), 10.0, accuracy: 0.0001)
+        let invalidBase = DAWTempoMap(baseBpm: -5, rawPoints: [])
+        XCTAssertEqual(invalidBase.baseBpm, 120, accuracy: 0.0001)
+    }
+
+    func testSessionDawJSONExposesTempoMap() {
+        let map = DAWTempoMap(baseBpm: 120, rawPoints: [(0, 120, nil), (4, 90, 0), (8, 140, nil)])
+        let session = DAWSession(adapterId: "reaper", dawName: "REAPER", source: "project_file", tempoBpm: map.baseBpm, tempoMap: map.points)
+        let json = session.dawJSONObject(detail: "summary", trackFilter: nil)
+        let tm = json["tempo_map"] as? [[String: Any]]
+        XCTAssertEqual(tm?.count, 3)
+        XCTAssertEqual(tm?[1]["time_seconds"] as? Double ?? -1, 4, accuracy: 0.0001)
+        XCTAssertEqual(tm?[1]["beat"] as? Double ?? -1, 8, accuracy: 0.0001)
+        XCTAssertEqual(tm?[1]["bpm"] as? Double ?? -1, 90, accuracy: 0.0001)
+
+        let single = DAWSession(adapterId: "reaper", dawName: "REAPER", source: "project_file", tempoBpm: 120)
+        let singleJSON = single.dawJSONObject(detail: "summary", trackFilter: nil)
+        XCTAssertTrue(singleJSON["tempo_map"] is NSNull)
+    }
+}
