@@ -704,12 +704,15 @@ final class REAPERTempoMapTests: XCTestCase {
         >
         """
         let session = try REAPERProjectParser.parse(text: text)
-        // Valid points: 0s@120 and 4s@60 (later duplicate at 4s wins); 0/-20/non-numeric skipped.
-        XCTAssertEqual(session.tempoMap.count, 2)
+        // Valid points: 0s@120, 4s@60 (later duplicate at 4s wins), 8s@140; 0/-20/non-numeric skipped.
+        XCTAssertEqual(session.tempoMap.count, 3)
         XCTAssertEqual(session.tempoMap[0].timeSeconds, 0, accuracy: 0.0001)
         XCTAssertEqual(session.tempoMap[1].timeSeconds, 4, accuracy: 0.0001)
         XCTAssertEqual(session.tempoMap[1].beat, 8, accuracy: 0.0001)
         XCTAssertEqual(session.tempoMap[1].bpm, 60, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[2].timeSeconds, 8, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[2].beat, 12, accuracy: 0.0001) // 8 + 4s * 60/60
+        XCTAssertEqual(session.tempoMap[2].bpm, 140, accuracy: 0.0001)
         XCTAssertEqual(session.tempoBpm ?? -1, 120, accuracy: 0.0001)
     }
 

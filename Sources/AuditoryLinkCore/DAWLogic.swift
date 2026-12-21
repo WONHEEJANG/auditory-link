@@ -162,8 +162,9 @@ public enum SMFFileParser {
         var r = ByteReader(bytes: [UInt8](data))
         guard r.remaining >= 14 else { return nil }
         guard let header = r.take(4), header == Array("MThd".utf8) else { return nil }
-        guard let headerLen = r.u32(), headerLen >= 6, r.advance(headerLen - 6) else { return nil }
-        // Re-read the 6 fixed header bytes (format, ntrks, division).
+        // Header chunk: 4-byte length followed by the chunk payload (6 fixed bytes + any extension).
+        guard let headerLen = r.u32(), headerLen >= 6, r.advance(headerLen) else { return nil }
+        // Fixed header bytes (format, ntrks, division) sit at data offsets 8..13.
         guard data.count >= 14 else { return nil }
         let b = [UInt8](data)
         let format = (Int(b[8]) << 8) | Int(b[9])

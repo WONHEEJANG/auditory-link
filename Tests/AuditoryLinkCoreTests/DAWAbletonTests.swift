@@ -386,9 +386,11 @@ final class DAWAbletonParserTests: XCTestCase {
         XCTAssertEqual(slot.notes[0].pitch, 67)
         XCTAssertEqual(slot.notes[0].startBeat, 0.0, accuracy: 0.0001)
         XCTAssertEqual(synth.midiNoteCount, 4)
-        XCTAssertEqual(synth.automation.count, 1)
-        XCTAssertEqual(synth.automation[0].name, "Volume")
-        XCTAssertEqual(synth.automation[0].pointCount, 2)
+        // v0.5: fixture MidiTrack has two envelopes — Volume (3001) and main-track Tempo (9001).
+        XCTAssertEqual(synth.automation.count, 2)
+        let volumeLane = try XCTUnwrap(synth.automation.first { $0.name == "Volume" })
+        XCTAssertEqual(volumeLane.pointCount, 2)
+        XCTAssertTrue(synth.automation.contains { $0.name == "Tempo" })
 
         // Group and return tracks
         XCTAssertEqual(session.tracks[2].name, "Drums Bus")
