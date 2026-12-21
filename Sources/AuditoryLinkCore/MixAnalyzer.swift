@@ -607,7 +607,7 @@ public enum MixAnalyzer {
     /// v0.12: detects protruding 1/3-octave resonances / boxiness / harshness / sibilance and
     /// sub-bass (<80 Hz) phase cancellation from the 1/3-octave band mean-square energies.
     /// All rules are deterministic threshold conditions and never assert a cause.
-    public static func buildSpectralIssues(thirdOctaveMS: [Double], subCorrelation: Double?, isSilent: Bool) -> [String: Any] {
+    public static func buildSpectralIssues(thirdOctaveMS: [Double], thirdOctaveStereoMS: [Double] = [], subCorrelation: Double?, isSilent: Bool) -> [String: Any] {
         let centers = thirdOctaveCenters
         let levels = thirdOctaveMS.map { v -> Double? in v > 0 && v.isFinite ? 10.0 * log10(v) : nil }
         let totalMS = thirdOctaveMS.reduce(0.0, +)
@@ -714,10 +714,14 @@ public enum MixAnalyzer {
             regionCheck(code: "harshness", region: [4000.0, 5000.0, 6300.0], regionLo: 3500.0, regionHi: 6500.0, flanks: [2500.0, 3150.0, 8000.0, 10000.0])
         }
 
-        // 3) sub-bass (<80 Hz) L/R correlation
+        // 3) sub-bass (<80 Hz) L/R correlation — significance uses the stereo (side-inclusive) energy so a
+        // fully cancelled out-of-phase sub-bass (mono mix energy ≈ 0) is still evaluated.
         let subIdx = centers.indices.filter { centers[$0] < subBassLowpassHz && $0 < thirdOctaveMS.count }
         let subMS = subIdx.reduce(0.0) { $0 + thirdOctaveMS[$1] }
-        let subShare = totalMS > 0 ? 100.0 * subMS / totalMS : 0.0
+        let stereoSource = thirdOctaveStereoMS.count == thirdOctaveMS.count && thirdOctaveStereoMS.reduce(0.0, +) > 0
+        let subStereoTotal = stereoSource ? thirdOctaveStereoMS.reduce(0.0, +) : totalMS
+        let subStereoMS = subIdx.reduce(0.0) { $0 + (stereoSource ? thirdOctaveStereoMS[$1] : thirdOctaveMS[$1]) }
+        let subShare = subStereoTotal > 0 ? 100.0 * subStereoMS / subStereoTotal : 0.0
         let subEvaluated = !isSilent && subCorrelation != nil && subShare >= subBassMinSharePct
         if subEvaluated, let corr = subCorrelation, corr < subBassCorrelationThreshold {
             let label = issueLabel("sub_bass_phase_cancellation")
@@ -1591,14 +1595,17 @@ public enum MixAnalyzer {
         // --- v0.12: spectral issues (resonance/boxiness/harshness/sibilance/sub-bass) & mono compatibility ---
         let subCorr: Double? = isSilent ? nil : subBassCorrelation(left: left, right: right, n: n, sampleRate: sampleRate)
         let thirdTotalMS = spec.thirdOctaveMS.reduce(0.0, +)
+        let thirdStereoTotal = spec.thirdOctaveStereoMS.reduce(0.0, +)
+        let useStereoThird = spec.thirdOctaveStereoMS.count == spec.thirdOctaveMS.count && thirdStereoTotal > 0
         var subMS = 0.0
         for (i, c) in thirdOctaveCenters.enumerated() where c < subBassLowpassHz && i < spec.thirdOctaveMS.count {
-            subMS += spec.thirdOctaveMS[i]
+            subMS += useStereoThird ? spec.thirdOctaveStereoMS[i] : spec.thirdOctaveMS[i]
         }
-        let subSharePct = thirdTotalMS > 0 ? 100.0 * subMS / thirdTotalMS : 0.0
-        let spectralIssues = buildSpectralIssues(thirdOctaveMS: spec.thirdOctaveMS, subCorrelation: subCorr, isSilent: isSilent)
+        let subShareTotal = useStereoThird ? thirdStereoTotal : thirdTotalMS
+        let subSharePct = subShareTotal > 0 ? 100.0 * subMS / subShareTotal : 0.0
+        let spectralIssues = buildSpectralIssues(thirdOctaveMS: spec.thirdOctaveMS, thirdOctaveStereoMS: spec.thirdOctaveStereoMS, subCorrelation: subCorr, isSilent: isSilent)
         let monoEnergyPct: Double? = stereoPower > 0 ? 100.0 * monoPower / stereoPower : nil
-        let monoCompat = buildMonoCompatibility(overallLossDb: monoLossDb, correlation: correlation, monoEnergyPct: monoEnergyPct, bandMonoMS: spec.bandMonoMS, bandStereoMS: spec.bandStereoMS, bandShares: spec.bandSharePctExact, subCorrelation: subCorr, subSharePct: subSharePct, isSilent: isSilent)
+        let monoCompat = buildMonoCompatibility(overallLossDb: monoLossDb, correlation: correlation, monoEnergyPct: monoEnergyPct, bandMonoMS: spec.bandMonoMS, bandStereoMS: spec.bandStereoMS, bandShares: spec.bandStereoSharePctExact, subCorrelation: subCorr, subSharePct: subSharePct, isSilent: isSilent)
 
         var obj: [String: Any] = [
             "duration_ms": durationMs,
@@ -1768,6 +1775,11 @@ public enum MixAnalyzer {
         public let bandStereoMS: [Double]
         /// v0.12: 8-band mono-mix mean-square (same as the 8-band energy_dbfs source).
         public let bandMonoMS: [Double]
+        /// v0.12: 8-band stereo mean-square share percentages (100·band / total stereo) — used for band
+        /// significance in mono compatibility so fully cancelled (out-of-phase) bands still count.
+        public let bandStereoSharePctExact: [Double]
+        /// v0.12: 1/3-octave stereo mean-square energies (same order as thirdOctaveBands).
+        public let thirdOctaveStereoMS: [Double]
     }
 
     public static func computeSpectrum(left: [Float], right: [Float], n: Int, sampleRate: Int = ALSampleRate) -> SpectrumResult {
@@ -1890,6 +1902,7 @@ public enum MixAnalyzer {
         }
         // v0.12: 8-band stereo mean-square (bandMonoMS is the existing mono-mix bandMS).
         var bandStereoMS: [Double] = []
+        var bandStereoTotal = 0.0
         for band in bands {
             var sum = 0.0
             let kLo = max(1, Int(ceil(band.hzLow / binHz)))
@@ -1898,21 +1911,30 @@ public enum MixAnalyzer {
                 for k in kLo...kHi { sum += stereoBinMS[k] }
             }
             bandStereoMS.append(sum)
+            bandStereoTotal += sum
         }
+        let bandStereoShare: [Double] = bandStereoMS.map { ms in bandStereoTotal > 0 ? 100.0 * ms / bandStereoTotal : 0.0 }
+
         // v0.12: 1/3-octave bands (30 centers from 25 Hz to 20 kHz, edges center / 2^(1/6) .. center * 2^(1/6)).
         let edgeFactor = pow(2.0, 1.0 / 6.0)
         var thirdMS: [Double] = []
         var thirdTotal = 0.0
+        var thirdStereoMS: [Double] = []
         for center in thirdOctaveCenters {
             let lo = center / edgeFactor
             let hi = center * edgeFactor
             var sum = 0.0
+            var stereoSum = 0.0
             let kLo = max(1, Int(ceil(lo / binHz)))
             let kHi = min(half - 1, Int(ceil(hi / binHz)) - 1)
             if kLo <= kHi {
-                for k in kLo...kHi { sum += binMS[k] }
+                for k in kLo...kHi {
+                    sum += binMS[k]
+                    stereoSum += stereoBinMS[k]
+                }
             }
             thirdMS.append(sum)
+            thirdStereoMS.append(stereoSum)
             thirdTotal += sum
         }
         var thirdObjects: [[String: Any]] = []
@@ -1927,7 +1949,7 @@ public enum MixAnalyzer {
                 "share_pct": share
             ])
         }
-        return SpectrumResult(bands: bandObjects, centroidHz: centroidHz, dominantBand: dominant, framesAnalyzed: frames, bandSharePctExact: shareExact, thirdOctaveBands: thirdObjects, thirdOctaveMS: thirdMS, bandStereoMS: bandStereoMS, bandMonoMS: bandMS)
+        return SpectrumResult(bands: bandObjects, centroidHz: centroidHz, dominantBand: dominant, framesAnalyzed: frames, bandSharePctExact: shareExact, thirdOctaveBands: thirdObjects, thirdOctaveMS: thirdMS, bandStereoMS: bandStereoMS, bandMonoMS: bandMS, bandStereoSharePctExact: bandStereoShare, thirdOctaveStereoMS: thirdStereoMS)
     }
 
     // MARK: - v0.7: range comparison (A = reference, B = candidate; delta = B - A)

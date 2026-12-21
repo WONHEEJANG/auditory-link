@@ -206,7 +206,7 @@ final class SpectralMonoV012Tests: XCTestCase {
         let mc = out["mono_compatibility"] as? [String: Any] ?? [:]
         XCTAssertEqual(mc["rating"] as? String, "good")
         let hints = out["actionable_hints"] as? [String] ?? []
-        XCTAssertTrue(hints.contains { $0.contains("경고가 없습니다") }, "\(hints)")
+        XCTAssertTrue(hints.contains { $0.contains("경고·안전 플래그가 없습니다") }, "\(hints)")
     }
 
     func testBoxinessPeakAt315HzIsDetectedWithHint() {
