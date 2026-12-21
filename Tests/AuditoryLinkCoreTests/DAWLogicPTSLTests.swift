@@ -914,6 +914,7 @@ final class DAWMarkerSegmentCrossValidationV010Tests: XCTestCase {
         // Tempo: 120 BPM at tick 0, 60 BPM at tick 7680 (beat 8), 90 BPM at tick 15360 (beat 16).
         // Time signatures: 4/4 header, 3/4 at beat 8, 6/8 at beat 16, 5/4 at beat 24.
         let data = logicProjectDataFile([
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Smoked organ"), idx: 1024),
             logicProjectDataRecord(tag: "EvSq", classId: 0x16, payload: logicMarkerSequencePayload([
                 logicMarkerEvent(tick: 0, link: 4),
                 logicMarkerEvent(tick: 5760, link: 5),
@@ -931,6 +932,13 @@ final class DAWMarkerSegmentCrossValidationV010Tests: XCTestCase {
                 (tick: 15360, numerator: 6, denomExp: 3),
                 (tick: 23040, numerator: 5, denomExp: 2)
             ])),
+            logicProjectDataRecord(tag: "EvSq", classId: 0x17, payload: logicNoteSequencePayload([
+                logicNoteEvent(tick: 0, pitch: 60),
+                logicNoteEvent(tick: 5760, pitch: 62),
+                logicNoteEvent(tick: 15360, pitch: 64),
+                logicNoteEvent(tick: 23040, pitch: 65),
+                logicNoteEvent(tick: 38400, pitch: 67)
+            ]), idx: 1024),
             logicTxSqRecord(link: 4, rtf: logicMarkerRTF("Intro")),
             logicTxSqRecord(link: 5, rtf: logicMarkerRTF("Verse1")),
             logicTxSqRecord(link: 6, rtf: logicMarkerRTF("Chorus")),
@@ -976,7 +984,7 @@ final class DAWMarkerSegmentCrossValidationV010Tests: XCTestCase {
         let map = DAWTempoMap(points: session.tempoMap)
         XCTAssertEqual(map.seconds(fromBeats: 24.0), 52.0 / 3.0, accuracy: 0.001)
         XCTAssertEqual(map.beats(fromSeconds: 28.0), 40.0, accuracy: 0.001)
-        XCTAssertEqual(map.seconds(fromBeats: 12.0), 10.0, accuracy: 0.001) // 4 s + 4 beats at 60 BPM
+        XCTAssertEqual(map.seconds(fromBeats: 12.0), 8.0, accuracy: 0.001) // 4 s + 4 beats at 60 BPM
 
         // Marker sections (marker tick → next marker tick) carry the same conversions.
         let sections = session.markerSectionActivity ?? []
