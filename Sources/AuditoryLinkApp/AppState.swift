@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 import AuditoryLinkCore
 
 /// UI-facing state: owns the local server, the capture engine (Core Audio tap or synthetic WAV feeder),
@@ -65,6 +66,21 @@ final class AppState: ObservableObject {
     // v0.10: clicked marker row copies its segment text (e.g. "Verse1 (16~48박 · 12.6~37.9초)").
     @Published var markerCopiedIndex: Int? = nil
     @Published var markerCopiedText: String? = nil
+    // v0.12: live 8-band mini spectrum + stereo correlation meter, reference track, MCP client setup.
+    @Published var bandShares: [Double] = [Double](repeating: 0, count: MixAnalyzer.bands.count)
+    @Published var correlation: Double? = nil
+    @Published var mixDiagnosticsLine: String? = nil
+    @Published var referenceFileName: String? = nil
+    @Published var referenceDetailText: String? = nil
+    @Published var referenceLiveSummary: String? = nil
+    @Published var referenceBandDeltas: [Double?] = []
+    @Published var referenceError: String? = nil
+    @Published var referenceLoading: Bool = false
+    @Published var mcpClients: [MCPClientDescriptor] = []
+    @Published var mcpSetupNotice: String? = nil
+    @Published var mcpDoctorText: String? = nil
+    private var referenceAnalysis: [String: Any]? = nil
+    private var referenceInfo: [String: Any] = [:]
 
     let homeDirectory: URL
     var server: AuditoryLinkServer?
@@ -241,6 +257,11 @@ final class AppState: ObservableObject {
         meterWindows = []
         recentPeakDbfs = nil
         recentLufs = nil
+        bandShares = [Double](repeating: 0, count: MixAnalyzer.bands.count)
+        correlation = nil
+        mixDiagnosticsLine = nil
+        referenceLiveSummary = nil
+        referenceBandDeltas = []
         passId = "p0"
         transport = "idle"
     }
@@ -561,6 +582,10 @@ final class AppState: ObservableObject {
             let windows = engine.meterWindows(maxCount: ALMaxMeasureWindows)
             let snap = engine.stateSnapshot()
             let loudness = wantLoudness ? engine.recentLoudness() : nil
+            // v0.12: live 8-band mini spectrum + correlation (lightweight, ~1.5 s window).
+            let mini = engine.recentMiniMeter(maxSeconds: 1.5)
+            // v0.12: full recent analysis (~4 s) for the live reference comparison / diagnostics line.
+            let analysis = wantLoudness ? engine.recentAnalysis(maxSeconds: 4.0) : nil
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.meterInFlight = false
@@ -569,6 +594,16 @@ final class AppState: ObservableObject {
                 if let loudness = loudness {
                     self.recentLufs = loudness.integrated
                 }
+                if let mini = mini {
+                    self.bandShares = mini.bandSharesPct
+                    self.correlation = mini.correlation
+                } else {
+                    self.bandShares = [Double](repeating: 0, count: MixAnalyzer.bands.count)
+                    self.correlation = nil
+                }
+                if let analysis = analysis {
+                    self.applyRecentAnalysis(analysis)
+                }
                 self.bufferAvailableMs = snap.availableFrames / ALFramesPerMs
                 self.passId = snap.passId
                 self.sessionId = snap.sessionId
@@ -576,6 +611,165 @@ final class AppState: ObservableObject {
                 if let pending = self.approval, Date() > pending.expiresAt {
                     _ = self.server?.resolveConsent(approvalId: pending.id, decision: .deny)
                 }
+            }
+        }
+    }
+
+    /// v0.12: updates the diagnostic line and the live reference comparison from a recent MixAnalyzer result.
+    private func applyRecentAnalysis(_ analysis: [String: Any]) {
+        var parts: [String] = []
+        if let si = analysis["spectral_issues"] as? [String: Any], let codes = si["codes"] as? [String] {
+            parts.append(codes.isEmpty ? "스펙트럴 문제 없음" : "스펙트럴: " + codes.joined(separator: ", "))
+        }
+        if let mc = analysis["mono_compatibility"] as? [String: Any], let rating = mc["rating"] as? String, rating != "unknown" {
+            let loss = AppState.doubleValue(mc["fold_down_loss_db"])
+            parts.append("모노 \(rating)" + (loss.map { String(format: " (%.2f dB)", $0) } ?? ""))
+        }
+        mixDiagnosticsLine = parts.isEmpty ? nil : parts.joined(separator: " · ")
+        guard let ref = referenceAnalysis else { return }
+        let cmp = MixAnalyzer.referenceComparison(mix: analysis, reference: ref, referenceInfo: referenceInfo)
+        referenceLiveSummary = cmp["summary"] as? String
+        let rows = cmp["bands_8"] as? [[String: Any]] ?? []
+        referenceBandDeltas = rows.map { AppState.doubleValue($0["delta_db"]) }
+    }
+
+    private static func doubleValue(_ any: Any?) -> Double? {
+        if let n = any as? NSNumber { return n.doubleValue }
+        if let d = any as? Double { return d }
+        return nil
+    }
+
+    // MARK: - Reference track (v0.12)
+
+    func chooseReferenceFile() {
+        let panel = NSOpenPanel()
+        panel.title = "레퍼런스 트랙 선택"
+        panel.message = "비교할 레퍼런스 오디오 파일(WAV·AIFF·MP3·M4A)을 선택하세요. 파일은 로컬에서 분석만 되고 원음은 전송되지 않습니다."
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [UTType.audio, UTType.wav, UTType.aiff, UTType.mp3, UTType.mpeg4Audio]
+        if panel.runModal() == .OK, let url = panel.url {
+            loadReference(url: url)
+        }
+    }
+
+    /// Loads and analyzes a local reference file (background queue), stores it as the server default
+    /// reference (used by MCP analyze_range/compare_ranges when no reference_path is given).
+    func loadReference(url: URL) {
+        referenceError = nil
+        referenceLoading = true
+        let path = url.path
+        let fileName = url.lastPathComponent
+        meterQueue.async { [weak self] in
+            guard let self = self else { return }
+            do {
+                let loaded = try AudioFileLoader.load(path: path, startSec: nil, endSec: nil)
+                let durationMs = loaded.durationMs
+                let refAnalysis = MixAnalyzer.analyze(left: loaded.left, right: loaded.right, sampleRate: ALSampleRate, durationMs: durationMs)
+                let flags = refAnalysis["flags"] as? [String] ?? []
+                if flags.contains("silent_range") {
+                    throw AudioReferenceError.empty("레퍼런스 구간이 무음입니다.")
+                }
+                var setError: String? = nil
+                do {
+                    _ = try self.server?.setDefaultReference(path: path, startSec: nil, endSec: nil)
+                } catch {
+                    setError = "기본 레퍼런스로 등록하지 못했습니다: \(error)"
+                }
+                let lufs = AppState.doubleValue((refAnalysis["loudness"] as? [String: Any] ?? [:])["integrated_lufs"])
+                let crest = AppState.doubleValue((refAnalysis["levels"] as? [String: Any] ?? [:])["crest_factor_db"])
+                let info: [String: Any] = [
+                    "file_name": fileName,
+                    "source": "main_window",
+                    "start_sec": alRound(loaded.startSec, 3),
+                    "end_sec": alRound(loaded.endSec, 3),
+                    "duration_ms": durationMs,
+                    "frame_count": loaded.frameCount,
+                    "source_sample_rate_hz": alRound(loaded.sourceSampleRate, 1),
+                    "source_channels": loaded.sourceChannels,
+                    "resampled": loaded.resampled,
+                    "file_duration_sec": alRound(loaded.fileDurationSec, 3)
+                ]
+                var detail = String(format: "분석 %.1f초 구간(최대 30초) · ", Double(durationMs) / 1000.0)
+                if let l = lufs { detail += String(format: "%.1f LUFS · ", l) }
+                if let c = crest { detail += String(format: "crest %.1f dB · ", c) }
+                detail += loaded.resampled ? String(format: "%.0f Hz → 48 kHz 리샘플", loaded.sourceSampleRate) : "48 kHz"
+                DispatchQueue.main.async {
+                    self.referenceAnalysis = refAnalysis
+                    self.referenceInfo = info
+                    self.referenceFileName = fileName
+                    self.referenceDetailText = detail
+                    self.referenceLoading = false
+                    self.referenceError = setError
+                    self.referenceLiveSummary = nil
+                    self.referenceBandDeltas = []
+                }
+            } catch let e as AudioReferenceError {
+                DispatchQueue.main.async {
+                    self.referenceLoading = false
+                    self.referenceError = e.message
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.referenceLoading = false
+                    self.referenceError = "레퍼런스를 읽지 못했습니다: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func clearReference() {
+        server?.clearDefaultReference()
+        referenceAnalysis = nil
+        referenceInfo = [:]
+        referenceFileName = nil
+        referenceDetailText = nil
+        referenceLiveSummary = nil
+        referenceBandDeltas = []
+        referenceError = nil
+    }
+
+    // MARK: - MCP client setup (v0.12)
+
+    private var mcpCommandPath: String {
+        return MCPClientSetup.resolveCommandPath(bundleExecutableDirectory: Bundle.main.executableURL?.deletingLastPathComponent().path)
+    }
+
+    func refreshMCPClients() {
+        mcpClients = MCPClientSetup.detect(home: FileManager.default.homeDirectoryForCurrentUser, commandPath: mcpCommandPath)
+    }
+
+    func applyMCPClient(_ id: String) {
+        do {
+            let result = try MCPClientSetup.apply(clientId: id, home: FileManager.default.homeDirectoryForCurrentUser, commandPath: mcpCommandPath)
+            mcpSetupNotice = result.message
+            refreshMCPClients()
+        } catch {
+            mcpSetupNotice = "MCP 설정 실패: \(error)"
+        }
+    }
+
+    func copyMCPClientSnippet(_ id: String) {
+        guard let text = MCPClientSetup.snippet(for: id, commandPath: mcpCommandPath) else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        let name = mcpClients.first(where: { $0.id == id })?.name ?? id
+        mcpSetupNotice = "\(name) 설정 스니펫을 클립보드에 복사했습니다"
+    }
+
+    func runMCPDoctor() {
+        refreshDiagnostics()
+        let endpointURL = EndpointStore.endpointURL(home: homeDirectory)
+        let home = homeDirectory
+        let recipient = recipientRegistry.registered.first ?? "doctor"
+        mcpDoctorText = "진단 중…"
+        meterQueue.async { [weak self] in
+            let report = MCPDoctor.run(endpointURL: endpointURL, transport: URLSessionTransport(), homeDirectory: home, recipient: recipient)
+            let text = report.plainText
+            DispatchQueue.main.async {
+                self?.mcpDoctorText = text
             }
         }
     }

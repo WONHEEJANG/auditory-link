@@ -37,7 +37,7 @@ mcp_bin = sys.argv[2]
 with open(endpoint_path) as f:
     ep = json.load(f)
 base = "http://%s:%d" % (ep["host"], ep["port"])
-check(ep.get("version") == "0.11", "endpoint.json version 0.11")
+check(ep.get("version") == "0.12", "endpoint.json version 0.11")
 check(len(ep.get("token", "")) >= 40, "endpoint.json carries a per-install token")
 check(ep.get("consentKey") is not None, "endpoint.json has test-mode consent key")
 
@@ -142,7 +142,7 @@ check(tool_names == expected_tools, "tools/list has 10 tools: %s" % tool_names)
 
 # get_capabilities
 res, capm = tool("get_capabilities")
-check(res.get("isError") is False and capm.get("version") == "0.11", "get_capabilities ok, version 0.11")
+check(res.get("isError") is False and capm.get("version") == "0.12", "get_capabilities ok, version 0.11")
 check(capm.get("state") == "capturing", "get_capabilities state capturing")
 check(capm["audio"]["policy"] == "approval_required" and capm["audio"]["max_duration_ms"] == 8000,
       "audio policy approval_required, max 8000 ms")
@@ -284,7 +284,7 @@ check(range_id.startswith("r") and pass_id.startswith("p"), "range_id %s / pass_
 # analyze_range (v0.6 mix diagnostics — no approval needed)
 res, an = tool("analyze_range", {"session_id": sid, "range_id": range_id})
 check(res.get("isError") is False, "analyze_range ok")
-check(an.get("version") == "0.11" and an.get("range_id") == range_id and an.get("requires_approval") is False,
+check(an.get("version") == "0.12" and an.get("range_id") == range_id and an.get("requires_approval") is False,
       "analyze_range version 0.11 / range_id / requires_approval false")
 al = an["levels"]
 check(abs(al["peak_dbfs"]["L"] - 0.0) <= 0.2 and abs(al["peak_dbfs"]["R"] - (-6.02)) <= 0.2,
@@ -348,7 +348,7 @@ check(res.get("isError") is True and res.get("structuredContent", {}).get("error
 # compare_ranges (v0.7 A/B comparison — same range as A and B => zero delta, no approval)
 res, cmp = tool("compare_ranges", {"session_id": sid, "range_id_a": range_id, "range_id_b": range_id})
 check(res.get("isError") is False, "compare_ranges ok")
-check(cmp.get("version") == "0.11" and cmp.get("requires_approval") is False and cmp.get("range_a", {}).get("range_id") == range_id,
+check(cmp.get("version") == "0.12" and cmp.get("requires_approval") is False and cmp.get("range_a", {}).get("range_id") == range_id,
       "compare_ranges version 0.11 / requires_approval false / range_a")
 check(cmp.get("range_b", {}).get("range_id") == range_id, "compare_ranges range_b echoed")
 cl = cmp.get("loudness", {}).get("integrated_lufs", {})
@@ -388,6 +388,84 @@ check(res.get("isError") is True and res.get("structuredContent", {}).get("error
 res, cmp_bad = tool("compare_ranges", {"session_id": sid, "range_id_a": range_id})
 check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "BAD_REQUEST",
       "compare_ranges missing range_id_b -> BAD_REQUEST")
+
+# v0.12: spectral_issues / mono_compatibility / third_octave_bands / top-level actionable_hints
+si = an.get("spectral_issues", {})
+mc = an.get("mono_compatibility", {})
+check(len(asp.get("third_octave_bands", [])) == 30 and asp.get("third_octave_band_count") == 30,
+      "analyze spectrum: 30 third-octave bands")
+tb1k = [b for b in asp.get("third_octave_bands", []) if b.get("center_hz") == 1000.0]
+check(len(tb1k) == 1 and tb1k[0].get("share_pct", 0) > 90.0,
+      "third-octave 1 kHz band holds > 90%% of the sine energy (%.2f%%)" % (tb1k[0].get("share_pct", -1) if tb1k else -1))
+check(isinstance(si.get("issues"), list) and si.get("detected") is True and "resonance" in si.get("codes", []),
+      "analyze spectral_issues: 1 kHz sine resonance detected (%s)" % si.get("codes"))
+check(mc.get("rating") == "good" and len(mc.get("band_losses", [])) == 8 and mc.get("fold_down_loss_db") is not None,
+      "analyze mono_compatibility: rating good, 8 band losses, fold-down %.2f dB" % (mc.get("fold_down_loss_db") or 0))
+check(isinstance(an.get("actionable_hints"), list) and any("resonance" in h for h in an["actionable_hints"]),
+      "analyze actionable_hints include spectral resonance hint")
+
+# v0.12: reference audio comparison — LUFS-matched against a real local WAV (MCP + default reference via HTTP)
+import wave
+ref_dir = os.path.dirname(os.path.dirname(endpoint_path))
+ref_path = os.path.join(ref_dir, "reference.wav")
+sr = 48000
+with wave.open(ref_path, "wb") as w:
+    w.setnchannels(2)
+    w.setsampwidth(2)
+    w.setframerate(sr)
+    buf = bytearray()
+    for i in range(sr):
+        v = math.sin(2 * math.pi * 1000.0 * i / sr) * 0.5
+        s = int(round(max(-1.0, min(1.0, v)) * 32767))
+        buf += struct.pack("<hh", s, s)
+    w.writeframes(bytes(buf))
+res, ran = tool("analyze_range", {"session_id": sid, "range_id": range_id, "reference_path": ref_path})
+check(res.get("isError") is False, "analyze_range with reference_path ok: %s" % (ran.get("error"),))
+rcomp = ran.get("reference_comparison", {})
+check(rcomp.get("source") == "argument" and rcomp.get("reference", {}).get("file_name") == "reference.wav",
+      "reference_comparison: argument source, file_name reference.wav")
+lm = rcomp.get("loudness_matching", {})
+check(abs(lm.get("delta_lufs", 0) - 3.98) <= 0.4 and abs(lm.get("gain_to_match_ref_db", 0) - (-3.98)) <= 0.4,
+      "loudness_matching: mix %.2f vs ref %.2f LUFS, gain to match %.2f dB" % (lm.get("mix_lufs", 0), lm.get("ref_lufs", 0), lm.get("gain_to_match_ref_db", 0)))
+check(len(rcomp.get("bands_8", [])) == 8 and rcomp.get("third_octave", {}).get("band_count") == 30
+      and abs(rcomp.get("bands_8_distance_rms_db", 99)) <= 1.0,
+      "LUFS-matched 8-band delta near 0 for the same 1 kHz spectrum (RMS %.3f dB)" % rcomp.get("bands_8_distance_rms_db", -1))
+mid8 = [b for b in rcomp.get("bands_8", []) if b.get("id") == "mid"][0]
+check(abs(mid8.get("delta_db", 9)) <= 0.8 and abs(mid8.get("mix_rel_lufs_db", 99) - mid8.get("ref_rel_lufs_db", 0)) <= 0.8,
+      "LUFS-matched mid band delta %.2f dB (mono-sum difference)" % mid8.get("delta_db", 9))
+check(len(rcomp.get("third_octave", {}).get("largest_deltas", [])) >= 1 and isinstance(rcomp.get("dynamics", {}).get("crest_factor_db", {}).get("delta"), (int, float))
+      and isinstance(rcomp.get("stereo", {}).get("phase_correlation", {}).get("delta"), (int, float)),
+      "reference_comparison: 1/3-octave largest deltas + dynamics/stereo deltas")
+check("ref \"reference.wav\"" in ran.get("summary", ""), "analyze summary includes reference comparison")
+res, ran_bad = tool("analyze_range", {"session_id": sid, "range_id": range_id, "reference_path": "/nonexistent/ref.wav"})
+check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "NOT_FOUND",
+      "analyze_range missing reference file -> NOT_FOUND")
+res, ran_txt = tool("analyze_range", {"session_id": sid, "range_id": range_id, "reference_path": ref_path, "reference_start_sec": 0.5, "reference_end_sec": 0.25})
+check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "BAD_REQUEST",
+      "analyze_range invalid reference range -> BAD_REQUEST")
+status, setref = http("POST", "/v1/reference", {"path": ref_path})
+check(status == 200 and setref.get("set") is True and setref.get("active_default", {}).get("file_name") == "reference.wav",
+      "POST /v1/reference sets the default reference")
+res, cap_ref = tool("get_capabilities")
+check(cap_ref.get("reference", {}).get("default_reference", {}).get("file_name") == "reference.wav"
+      and cap_ref.get("reference", {}).get("arg") == "reference_path"
+      and "reference_comparison" in cap_ref.get("analysis", {}).get("metrics", [])
+      and "spectral_issues" in cap_ref.get("analysis", {}).get("metrics", [])
+      and "mono_compatibility" in cap_ref.get("analysis", {}).get("metrics", [])
+      and "reference_convergence" in cap_ref.get("comparison", {}).get("metrics", []),
+      "capabilities: reference block + default reference + new metrics")
+res, can2 = tool("analyze_range", {"session_id": sid, "range_id": range_id})
+check(can2.get("reference_comparison", {}).get("source") == "default",
+      "analyze_range without reference_path uses the default reference")
+res, cr = tool("compare_ranges", {"session_id": sid, "range_id_a": range_id, "range_id_b": range_id})
+rconv = cr.get("reference_convergence", {})
+check(res.get("isError") is False and rconv.get("converged") is False and rconv.get("distance_a_db") == rconv.get("distance_b_db")
+      and "reference_comparison" in cr,
+      "compare_ranges with default reference: reference_comparison + reference_convergence same-range not converged")
+status, clr = http("POST", "/v1/reference", {"clear": True})
+check(status == 200 and clr.get("cleared") is True, "POST /v1/reference clear removes default reference")
+res, can3 = tool("analyze_range", {"session_id": sid, "range_id": range_id})
+check("reference_comparison" not in can3, "after clear: analyze_range has no reference_comparison")
 
 # get_audio -> APPROVAL_PENDING
 res, pend = tool("get_audio", {"session_id": sid, "range_id": range_id})

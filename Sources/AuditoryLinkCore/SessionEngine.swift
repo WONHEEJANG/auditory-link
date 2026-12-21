@@ -418,6 +418,27 @@ public final class SessionEngine {
         return MixAnalyzer.computeLoudness(left: data.left, right: data.right, n: count)
     }
 
+    /// v0.12: full MixAnalyzer analysis of the most recent audio (up to `maxSeconds`) — used by the
+    /// main window for the live reference comparison / diagnostics line. Derived measurement only.
+    public func recentAnalysis(maxSeconds: Double = 4.0) -> [String: Any]? {
+        lock.lock()
+        let count = min(ring.framesInBuffer, Int(maxSeconds * Double(ALSampleRate)))
+        let copy = count > 0 ? ring.readLast(count) : nil
+        lock.unlock()
+        guard let data = copy, count > 0 else { return nil }
+        return MixAnalyzer.analyze(left: data.left, right: data.right, sampleRate: ALSampleRate, durationMs: max(1, count / ALFramesPerMs))
+    }
+
+    /// v0.12: lightweight live meter (8-band shares + L/R correlation) of the most recent audio.
+    public func recentMiniMeter(maxSeconds: Double = 1.5) -> MixAnalyzer.QuickMeterResult? {
+        lock.lock()
+        let count = min(ring.framesInBuffer, Int(maxSeconds * Double(ALSampleRate)))
+        let copy = count > 0 ? ring.readLast(count) : nil
+        lock.unlock()
+        guard let data = copy, count > 0 else { return nil }
+        return MixAnalyzer.quickMeter(left: data.left, right: data.right)
+    }
+
     /// Level-meter data: up to `maxCount` 250 ms windows of the most recent audio in the buffer.
     public func meterWindows(maxCount: Int = ALMaxMeasureWindows) -> [WindowMetrics] {
         lock.lock()

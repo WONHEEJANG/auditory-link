@@ -35,6 +35,33 @@ public enum MixAnalyzer {
     public static let monoLossWorsenDb = -1.0
     public static let stereoBalanceShiftDb = 3.0
 
+    // v0.12: spectral issue / mono compatibility / reference comparison thresholds (deterministic, documented).
+    public static let resonanceProminenceThresholdDb = 6.0
+    public static let sibilanceProminenceThresholdDb = 8.0
+    public static let resonanceMinSharePct = 0.5
+    public static let regionExcessThresholdDb = 4.0
+    public static let regionMinSharePct = 1.0
+    public static let subBassLowpassHz = 80.0
+    public static let subBassCorrelationThreshold = 0.3
+    public static let subBassMinSharePct = 2.0
+    public static let monoPoorLossDb = -3.0
+    public static let monoCautionLossDb = -1.5
+    public static let monoCautionCorrelation = 0.5
+    public static let monoBandProblemLossDb = -3.0
+    public static let monoBandMinSharePct = 2.0
+    public static let referenceBandNotableDeltaDb = 3.0
+    /// v0.12: an 8-band participates in the reference distance only when it holds at least this share
+    /// in the mix or the reference (leakage-only bands would add meaningless dB differences).
+    public static let referenceBandActiveSharePct = 0.5
+    public static let thirdOctaveActiveSharePct = 0.2
+
+    /// 1/3-octave band centers (Hz) from 25 Hz to 20 kHz (30 bands).
+    public static let thirdOctaveCenters: [Double] = [
+        25.0, 31.5, 40.0, 50.0, 63.0, 80.0, 100.0, 125.0, 160.0, 200.0,
+        250.0, 315.0, 400.0, 500.0, 630.0, 800.0, 1000.0, 1250.0, 1600.0, 2000.0,
+        2500.0, 3150.0, 4000.0, 5000.0, 6300.0, 8000.0, 10000.0, 12500.0, 16000.0, 20000.0
+    ]
+
     /// Frequency bands [hzLow, hzHigh) used for the spectral balance summary.
     public static let bands: [(id: String, hzLow: Double, hzHigh: Double)] = [
         ("sub", 20.0, 60.0),
@@ -514,6 +541,28 @@ public enum MixAnalyzer {
                 break
             }
         }
+        hints.append(contentsOf: flagHints(analysis: analysis))
+        hints.append(contentsOf: spectralAndMonoHints(analysis: analysis))
+        if hints.isEmpty {
+            hints.append("측정된 모든 지표가 \(profile.id) 목표 범위 안이고 경고 플래그도 없습니다 — 현재 설정을 유지하세요. 변경 후에는 compare_ranges(target_genre: \"\(profile.displayName)\")로 A→B 수렴(target_convergence)을 확인할 수 있습니다.")
+        } else {
+            hints.append("변경 후에는 analyze_range(target_genre: \"\(profile.displayName)\")로 재측정하거나, 수정 전 range를 A로 두고 compare_ranges(target_genre: \"\(profile.displayName)\")로 target_convergence(거리 감소·개선/악화 지표)를 확인하세요.")
+        }
+        return hints
+    }
+
+    // MARK: - v0.12: spectral issues, mono compatibility, reference comparison
+
+    private static func anyDouble(_ any: Any?) -> Double? {
+        if let n = any as? NSNumber { return n.doubleValue }
+        if let d = any as? Double { return d }
+        return nil
+    }
+
+    /// Deterministic safety-flag hints (clipping, headroom, phase, DC, balance, silence).
+    /// Shared by the genre-target `actionable_hints` and the top-level `actionable_hints`.
+    private static func flagHints(analysis: [String: Any]) -> [String] {
+        var hints: [String] = []
         let flags = analysis["flags"] as? [String] ?? []
         let levels = analysis["levels"] as? [String: Any] ?? [:]
         let stereo = analysis["stereo"] as? [String: Any] ?? [:]
@@ -546,12 +595,804 @@ public enum MixAnalyzer {
         if flags.contains("silent_range") {
             hints.append("무음 구간 silent_range: 피크 0(측정 가능한 지표 없음) — 재생 중인 구간에서 measure_range로 다시 구간을 만든 뒤 analyze_range를 호출하세요.")
         }
-        if hints.isEmpty {
-            hints.append("측정된 모든 지표가 \(profile.id) 목표 범위 안이고 경고 플래그도 없습니다 — 현재 설정을 유지하세요. 변경 후에는 compare_ranges(target_genre: \"\(profile.displayName)\")로 A→B 수렴(target_convergence)을 확인할 수 있습니다.")
+        return hints
+    }
+
+    private static func issueLabel(_ code: String) -> String {
+        switch code {
+        case "boxiness": return "200–400 Hz 박스감/뭉침"
+        case "harshness": return "3.5–6.5 kHz 거칠음"
+        case "sibilance": return "5–8 kHz 치찰음"
+        case "sub_bass_phase_cancellation": return "서브베이스(<80 Hz) 위상 상쇄"
+        default: return "공진(resonance)"
+        }
+    }
+
+    /// v0.12: detects protruding 1/3-octave resonances / boxiness / harshness / sibilance and
+    /// sub-bass (<80 Hz) phase cancellation from the 1/3-octave band mean-square energies.
+    /// All rules are deterministic threshold conditions and never assert a cause.
+    public static func buildSpectralIssues(thirdOctaveMS: [Double], thirdOctaveStereoMS: [Double] = [], subCorrelation: Double?, isSilent: Bool) -> [String: Any] {
+        let centers = thirdOctaveCenters
+        let levels = thirdOctaveMS.map { v -> Double? in v > 0 && v.isFinite ? 10.0 * log10(v) : nil }
+        let totalMS = thirdOctaveMS.reduce(0.0, +)
+        func sharePct(_ idx: Int) -> Double {
+            guard totalMS > 0, idx >= 0, idx < thirdOctaveMS.count else { return 0.0 }
+            return 100.0 * thirdOctaveMS[idx] / totalMS
+        }
+        let edgeFactor = pow(2.0, 1.0 / 6.0)
+        var issues: [[String: Any]] = []
+        var codes = Set<String>()
+
+        if !isSilent && totalMS > 0 {
+            // 1) narrow protruding peaks vs flanking 1/3-octave bands (prominence)
+            for i in 0..<centers.count where i < levels.count {
+                let center = centers[i]
+                guard center >= 50.0, center <= 12500.0, let lv = levels[i] else { continue }
+                let share = sharePct(i)
+                guard share >= resonanceMinSharePct else { continue }
+                guard i - 1 >= 0, i + 1 < levels.count, let lPrev = levels[i - 1], let lNext = levels[i + 1] else { continue }
+                guard lv >= lPrev + 1.0, lv >= lNext + 1.0 else { continue }
+                let flankIdx = [i - 4, i - 3, i + 3, i + 4].filter { $0 >= 0 && $0 < levels.count }
+                let flankLevels = flankIdx.compactMap { levels[$0] }
+                guard flankLevels.count >= 2 else { continue }
+                let flankMean = flankLevels.reduce(0.0, +) / Double(flankLevels.count)
+                let prominence = lv - flankMean
+                guard prominence >= resonanceProminenceThresholdDb else { continue }
+                let lo = center / edgeFactor
+                let hi = center * edgeFactor
+                let severity = prominence >= 10.0 ? "high" : "moderate"
+                var peakCodes: [(String, Double)] = []
+                if center >= 200.0 && center <= 400.0 {
+                    peakCodes.append(("boxiness", resonanceProminenceThresholdDb))
+                } else if center >= 3500.0 && center <= 6500.0 {
+                    peakCodes.append(("harshness", resonanceProminenceThresholdDb))
+                } else {
+                    peakCodes.append(("resonance", resonanceProminenceThresholdDb))
+                }
+                if center >= 5000.0 && center <= 8000.0 && prominence >= sibilanceProminenceThresholdDb {
+                    peakCodes.append(("sibilance", sibilanceProminenceThresholdDb))
+                }
+                for (code, threshold) in peakCodes {
+                    let label = issueLabel(code)
+                    let msg = String(format: "%@: 1/3옥타브 밴드 중심 %.0f Hz(%.0f–%.0f Hz)가 주변 대역 평균보다 %+.1f dB 돌출(임계 ≥ %.1f dB, 밴드 share %.1f %%, 밴드 레벨 %.1f dBFS)", label, center, lo, hi, prominence, threshold, share, lv)
+                    issues.append([
+                        "code": code,
+                        "type": "resonance_peak",
+                        "label": label,
+                        "band_hz": [alRound(lo, 1), alRound(hi, 1)],
+                        "peak_center_hz": center,
+                        "peak_band_hz": [alRound(lo, 1), alRound(hi, 1)],
+                        "prominence_db": alRound(prominence, 2),
+                        "level_dbfs": alRound(lv, 2),
+                        "share_pct": alRound(share, 2),
+                        "severity": severity,
+                        "threshold_db": threshold,
+                        "message": msg
+                    ] as [String: Any])
+                    codes.insert(code)
+                }
+            }
+
+            // 2) broader region excess: boxiness (200-400 Hz), harshness (3.5-6.5 kHz)
+            func regionCheck(code: String, region: [Double], regionLo: Double, regionHi: Double, flanks: [Double]) {
+                guard !codes.contains(code) else { return }
+                var regMS = 0.0, regCount = 0
+                for c in region {
+                    if let idx = centers.firstIndex(of: c), idx < thirdOctaveMS.count, levels[idx] != nil {
+                        regMS += thirdOctaveMS[idx]
+                        regCount += 1
+                    }
+                }
+                var flMS = 0.0, flCount = 0
+                for c in flanks {
+                    if let idx = centers.firstIndex(of: c), idx < thirdOctaveMS.count, levels[idx] != nil {
+                        flMS += thirdOctaveMS[idx]
+                        flCount += 1
+                    }
+                }
+                guard regCount > 0, flCount > 0, regMS > 0, flMS > 0 else { return }
+                let regMeanDb = 10.0 * log10(regMS / Double(regCount))
+                let flMeanDb = 10.0 * log10(flMS / Double(flCount))
+                let excess = regMeanDb - flMeanDb
+                let regShare = totalMS > 0 ? 100.0 * regMS / totalMS : 0.0
+                guard excess >= regionExcessThresholdDb, regShare >= regionMinSharePct else { return }
+                let label = issueLabel(code)
+                let severity = excess >= 7.0 ? "high" : "moderate"
+                let msg = String(format: "%@: %.0f–%.0f Hz 영역 평균이 인접 영역 평균보다 %+.1f dB 높음(임계 ≥ %.1f dB, 영역 share %.1f %%, 영역 평균 %.1f dBFS)", label, regionLo, regionHi, excess, regionExcessThresholdDb, regShare, regMeanDb)
+                issues.append([
+                    "code": code,
+                    "type": "region_excess",
+                    "label": label,
+                    "band_hz": [regionLo, regionHi],
+                    "region_centers_hz": region,
+                    "region_excess_db": alRound(excess, 2),
+                    "level_dbfs": alRound(regMeanDb, 2),
+                    "share_pct": alRound(regShare, 2),
+                    "severity": severity,
+                    "threshold_db": regionExcessThresholdDb,
+                    "message": msg
+                ] as [String: Any])
+                codes.insert(code)
+            }
+            regionCheck(code: "boxiness", region: [200.0, 250.0, 315.0, 400.0], regionLo: 200.0, regionHi: 400.0, flanks: [125.0, 160.0, 500.0, 630.0])
+            regionCheck(code: "harshness", region: [4000.0, 5000.0, 6300.0], regionLo: 3500.0, regionHi: 6500.0, flanks: [2500.0, 3150.0, 8000.0, 10000.0])
+        }
+
+        // 3) sub-bass (<80 Hz) L/R correlation — significance uses the stereo (side-inclusive) energy so a
+        // fully cancelled out-of-phase sub-bass (mono mix energy ≈ 0) is still evaluated.
+        let subIdx = centers.indices.filter { centers[$0] < subBassLowpassHz && $0 < thirdOctaveMS.count }
+        let subMS = subIdx.reduce(0.0) { $0 + thirdOctaveMS[$1] }
+        let stereoSource = thirdOctaveStereoMS.count == thirdOctaveMS.count && thirdOctaveStereoMS.reduce(0.0, +) > 0
+        let subStereoTotal = stereoSource ? thirdOctaveStereoMS.reduce(0.0, +) : totalMS
+        let subStereoMS = subIdx.reduce(0.0) { $0 + (stereoSource ? thirdOctaveStereoMS[$1] : thirdOctaveMS[$1]) }
+        let subShare = subStereoTotal > 0 ? 100.0 * subStereoMS / subStereoTotal : 0.0
+        let subEvaluated = !isSilent && subCorrelation != nil && subShare >= subBassMinSharePct
+        if subEvaluated, let corr = subCorrelation, corr < subBassCorrelationThreshold {
+            let label = issueLabel("sub_bass_phase_cancellation")
+            let severity = corr < 0 ? "high" : "moderate"
+            let msg = String(format: "%@: 80 Hz 저역통과 L/R 상관도 %+.3f(임계 < %.2f), <80 Hz 대역 share %.1f %%", label, corr, subBassCorrelationThreshold, subShare)
+            issues.append([
+                "code": "sub_bass_phase_cancellation",
+                "type": "phase_cancellation",
+                "label": label,
+                "band_hz": [20.0, 80.0],
+                "sub_bass_correlation": alRound(corr, 4),
+                "share_pct": alRound(subShare, 2),
+                "severity": severity,
+                "threshold": subBassCorrelationThreshold,
+                "message": msg
+            ] as [String: Any])
+            codes.insert("sub_bass_phase_cancellation")
+        }
+
+        let highest: String
+        if issues.contains(where: { ($0["severity"] as? String) == "high" }) { highest = "high" }
+        else if !issues.isEmpty { highest = "moderate" }
+        else { highest = "none" }
+        let subObj: [String: Any] = [
+            "low_pass_hz": subBassLowpassHz,
+            "band_range_hz": [25.0, 71.3],
+            "share_pct": alRound(subShare, 2),
+            "correlation": optAny(subCorrelation.map { alRound($0, 4) }),
+            "evaluated": subEvaluated,
+            "threshold": subBassCorrelationThreshold,
+            "min_share_pct": subBassMinSharePct
+        ]
+        return [
+            "detected": !issues.isEmpty,
+            "count": issues.count,
+            "highest_severity": highest,
+            "codes": issues.compactMap { $0["code"] as? String },
+            "issues": issues,
+            "sub_bass": subObj,
+            "thresholds": [
+                "resonance_prominence_db": resonanceProminenceThresholdDb,
+                "sibilance_prominence_db": sibilanceProminenceThresholdDb,
+                "resonance_min_share_pct": resonanceMinSharePct,
+                "region_excess_db": regionExcessThresholdDb,
+                "region_min_share_pct": regionMinSharePct,
+                "sub_bass_lowpass_hz": subBassLowpassHz,
+                "sub_bass_correlation": subBassCorrelationThreshold,
+                "sub_bass_min_share_pct": subBassMinSharePct
+            ] as [String: Any],
+            "method": "Hann 2048 FFT(hop 1024) 1/3옥타브 30밴드(25 Hz–20 kHz) 에너지. 공진/뭉침: 밴드가 양옆 ±1밴드보다 ≥1 dB 높고 ±3~4밴드 측면 평균보다 ≥6 dB(치찰음 5–8 kHz는 ≥8 dB) 돌출하며 전체 share ≥0.5 %. 영역 초과: 200–400 Hz(박스감)·3.5–6.5 kHz(거칠음) 영역 평균이 인접 영역 평균 대비 ≥4 dB 높고 share ≥1 %. 서브베이스: 80 Hz 2차 저역통과(L/R) 상관도 <0.3이고 <80 Hz share ≥2 %. 임계치는 관측 조건이며 원인을 단정하지 않습니다.",
+            "definitions": [
+                "prominence_db": "1/3옥타브 밴드 레벨 − 측면(±3·±4밴드) 레벨 평균(dB)",
+                "region_excess_db": "영역 밴드 평균 레벨 − 인접 영역 밴드 평균 레벨(dB)",
+                "sub_bass_correlation": "80 Hz 저역통과 필터를 통과한 L/R 파형의 피어슨 상관계수(−1..1)"
+            ] as [String: Any]
+        ]
+    }
+
+    /// v0.12: mono fold-down compatibility — per-band mono loss (mono vs stereo energy in each
+    /// of the 8 bands), correlation, sub-bass correlation and a deterministic rating.
+    public static func buildMonoCompatibility(overallLossDb: Double?, correlation: Double?, monoEnergyPct: Double?, bandMonoMS: [Double], bandStereoMS: [Double], bandShares: [Double], subCorrelation: Double?, subSharePct: Double, isSilent: Bool) -> [String: Any] {
+        let nBands = min(bands.count, min(bandMonoMS.count, bandStereoMS.count))
+        var bandRows: [[String: Any]] = []
+        var problemBands: [String] = []
+        var flags: [String] = []
+        var worstId: String? = nil
+        var worstLoss: Double = 0.0
+        var worstCancelled = false
+        var cancelledBand = false
+        for i in 0..<nBands {
+            let b = bands[i]
+            let share = i < bandShares.count ? bandShares[i] : 0.0
+            let mono = bandMonoMS[i]
+            let stereo = bandStereoMS[i]
+            var loss: Double? = nil
+            var cancelled = false
+            if stereo > 0 {
+                if mono > 0 { loss = 10.0 * log10(mono / stereo) }
+                else { cancelled = true }
+            }
+            let significant = share >= monoBandMinSharePct
+            if (cancelled && significant) || ((loss ?? 0.0) <= monoBandProblemLossDb && significant) {
+                problemBands.append(b.id)
+                if cancelled { cancelledBand = true }
+            }
+            if let l = loss {
+                if worstId == nil || l < worstLoss { worstId = b.id; worstLoss = l; worstCancelled = false }
+            } else if cancelled && significant {
+                if worstId == nil || !worstCancelled { worstId = b.id; worstLoss = -99.0; worstCancelled = true }
+            }
+            bandRows.append([
+                "id": b.id,
+                "hz_low": b.hzLow,
+                "hz_high": b.hzHigh,
+                "mono_loss_db": optAny(loss.map { alRound($0, 2) }),
+                "cancelled": cancelled,
+                "share_pct": alRound(share, 2)
+            ] as [String: Any])
+        }
+
+        let subLow = (subCorrelation != nil && subSharePct >= subBassMinSharePct && subCorrelation! < subBassCorrelationThreshold)
+        let subNeg = (subCorrelation != nil && subSharePct >= subBassMinSharePct && subCorrelation! < 0.0)
+        var effectiveLoss: Double? = overallLossDb
+        if effectiveLoss == nil, let c = correlation, c <= -0.99 { effectiveLoss = -60.0 }
+        let rating: String
+        if isSilent || (overallLossDb == nil && correlation == nil) {
+            rating = "unknown"
+        } else if (effectiveLoss.map { $0 <= monoPoorLossDb } ?? false) || (correlation.map { $0 <= 0.0 } ?? false) || cancelledBand || subNeg {
+            rating = "poor"
+        } else if (effectiveLoss.map { $0 <= monoCautionLossDb } ?? false) || (correlation.map { $0 < monoCautionCorrelation } ?? false) || !problemBands.isEmpty || subLow {
+            rating = "caution"
         } else {
-            hints.append("변경 후에는 analyze_range(target_genre: \"\(profile.displayName)\")로 재측정하거나, 수정 전 range를 A로 두고 compare_ranges(target_genre: \"\(profile.displayName)\")로 target_convergence(거리 감소·개선/악화 지표)를 확인하세요.")
+            rating = "good"
+        }
+
+        if rating == "poor" { flags.append("mono_compatibility_poor") }
+        if rating == "caution" { flags.append("mono_compatibility_caution") }
+        if cancelledBand { flags.append("band_cancellation") }
+        if subLow { flags.append("sub_bass_correlation_low") }
+        if let c = correlation, c < lowPhaseCorrelationThreshold { flags.append("low_phase_correlation") }
+
+        let message: String
+        switch rating {
+        case "unknown":
+            message = "무음 구간 — 모노 호환성을 측정할 수 없습니다."
+        case "good":
+            message = "모노 호환성 양호: 모노 합산 손실 \(fmt(overallLossDb, 2, suffix: " dB"))(상관도 \(fmt(correlation, 3))), 문제 대역 없음."
+        case "caution":
+            let extra = problemBands.isEmpty ? "" : " 문제 대역 " + problemBands.joined(separator: ", ") + "."
+            message = "모노 호환성 주의: 모노 합산 손실 \(fmt(overallLossDb, 2, suffix: " dB"))(상관도 \(fmt(correlation, 3))).\(extra)"
+        default:
+            let extra = problemBands.isEmpty ? "" : " 문제 대역 " + problemBands.joined(separator: ", ") + "."
+            message = "모노 호환성 나쁨: 모노 합산 손실 \(fmt(overallLossDb, 2, suffix: " dB"))(상관도 \(fmt(correlation, 3))).\(extra)"
+        }
+
+        var worstObj: Any = NSNull()
+        if let wid = worstId {
+            worstObj = [
+                "id": wid,
+                "mono_loss_db": worstCancelled ? NSNull() : alRound(worstLoss, 2),
+                "cancelled": worstCancelled
+            ] as [String: Any]
+        }
+
+        return [
+            "rating": rating,
+            "fold_down_loss_db": optAny(overallLossDb.map { alRound($0, 2) }),
+            "phase_correlation": optAny(correlation.map { alRound($0, 4) }),
+            "mono_energy_pct_of_stereo": optAny(monoEnergyPct.map { alRound($0, 2) }),
+            "sub_bass": [
+                "low_pass_hz": subBassLowpassHz,
+                "correlation": optAny(subCorrelation.map { alRound($0, 4) }),
+                "share_pct": alRound(subSharePct, 2),
+                "threshold": subBassCorrelationThreshold
+            ] as [String: Any],
+            "band_losses": bandRows,
+            "problem_bands": problemBands,
+            "worst_band": worstObj,
+            "flags": flags,
+            "thresholds": [
+                "poor_loss_db": monoPoorLossDb,
+                "caution_loss_db": monoCautionLossDb,
+                "caution_correlation": monoCautionCorrelation,
+                "band_problem_loss_db": monoBandProblemLossDb,
+                "band_min_share_pct": monoBandMinSharePct,
+                "sub_bass_correlation": subBassCorrelationThreshold
+            ] as [String: Any],
+            "message": message,
+            "method": "모노 합(sum 0.5L+0.5R)과 스테레오 평균(0.5(L²+R²))의 에너지 비로 밴드별·전체 모노 합산 손실을 계산합니다(10log10, 음수 = 모노에서 손실). 기준: 전체 손실 ≤ −3 dB·상관도 ≤ 0·유의미한 밴드(share ≥2 %) 완전 상쇄 = poor, 손실 ≤ −1.5 dB·상관도 < 0.5·밴드 손실 ≤ −3 dB·서브 상관도 < 0.3 = caution, 그 외 good."
+        ]
+    }
+
+    /// v0.12: low-pass (2nd-order, 80 Hz) L/R correlation used to detect sub-bass phase cancellation.
+    public static func subBassCorrelation(left: [Float], right: [Float], n: Int, cutoffHz: Double = subBassLowpassHz, sampleRate: Int = ALSampleRate) -> Double? {
+        guard sampleRate == 48000, n > 0 else { return nil }
+        let w0 = 2.0 * Double.pi * cutoffHz / Double(sampleRate)
+        let cosw = cos(w0)
+        let sinw = sin(w0)
+        let alpha = sinw / (2.0 * 0.70710678)
+        let a0 = 1.0 + alpha
+        let b0 = (1.0 - cosw) / 2.0 / a0
+        let b1 = (1.0 - cosw) / a0
+        let b2 = b0
+        let a1 = -2.0 * cosw / a0
+        let a2 = (1.0 - alpha) / a0
+        var s1L = 0.0, s2L = 0.0, s1R = 0.0, s2R = 0.0
+        var sumL2 = 0.0, sumR2 = 0.0, sumLR = 0.0
+        let count = min(n, min(left.count, right.count))
+        for i in 0..<count {
+            let xl = Double(left[i])
+            let xr = Double(right[i])
+            let yl = b0 * xl + s1L
+            s1L = b1 * xl - a1 * yl + s2L
+            s2L = b2 * xl - a2 * yl
+            let yr = b0 * xr + s1R
+            s1R = b1 * xr - a1 * yr + s2R
+            s2R = b2 * xr - a2 * yr
+            sumL2 += yl * yl
+            sumR2 += yr * yr
+            sumLR += yl * yr
+        }
+        let denom = sqrt(sumL2 * sumR2)
+        guard denom > 0, denom.isFinite else { return nil }
+        return max(-1.0, min(1.0, sumLR / denom))
+    }
+
+    /// v0.12: engineer-level hints from spectral_issues and mono_compatibility (measured numbers, no causal claims).
+    private static func spectralAndMonoHints(analysis: [String: Any]) -> [String] {
+        var hints: [String] = []
+        let issues = analysis["spectral_issues"] as? [String: Any] ?? [:]
+        let issueRows = issues["issues"] as? [[String: Any]] ?? []
+        for row in issueRows {
+            let code = row["code"] as? String ?? ""
+            let severity = row["severity"] as? String ?? "moderate"
+            let threshold = anyDouble(row["threshold_db"]) ?? (code == "sibilance" ? sibilanceProminenceThresholdDb : resonanceProminenceThresholdDb)
+            let share = anyDouble(row["share_pct"]) ?? 0.0
+            let peakCenter = anyDouble(row["peak_center_hz"])
+            let peakBand = row["peak_band_hz"] as? [Any] ?? []
+            let peakLo = peakBand.count > 0 ? anyDouble(peakBand[0]) : nil
+            let peakHi = peakBand.count > 1 ? anyDouble(peakBand[1]) : nil
+            switch code {
+            case "boxiness":
+                if let p = anyDouble(row["prominence_db"]), let c = peakCenter {
+                    hints.append(String(format: "스펙트럴 문제 boxiness(200–400 Hz 박스감/뭉침, %@): 1/3옥타브 밴드 %.0f Hz(%.0f–%.0f Hz)가 주변 대역 평균보다 %+.1f dB 돌출(임계 ≥ %.1f dB, share %.1f %%) — 200–400 Hz 부근의 좁은 EQ 컷(예: −2~−4 dB)이나 저중역 악기 레벨을 조정한 뒤 analyze_range로 재측정하세요(원인은 측정치만으로 단정하지 않음).", severity, c, peakLo ?? 0, peakHi ?? 0, p, threshold, share))
+                } else if let ex = anyDouble(row["region_excess_db"]) {
+                    hints.append(String(format: "스펙트럴 문제 boxiness(200–400 Hz 박스감/뭉침, %@): 200–400 Hz 영역 평균이 인접 영역 평균보다 %+.1f dB 높음(임계 ≥ %.1f dB, share %.1f %%) — 200–400 Hz 부근 EQ/레벨을 조정한 뒤 analyze_range로 재측정하세요.", severity, ex, threshold, share))
+                }
+            case "harshness":
+                if let p = anyDouble(row["prominence_db"]), let c = peakCenter {
+                    hints.append(String(format: "스펙트럴 문제 harshness(3.5–6.5 kHz 거칠음, %@): 1/3옥타브 밴드 %.0f Hz(%.0f–%.0f Hz)가 주변 대역 평균보다 %+.1f dB 돌출(임계 ≥ %.1f dB, share %.1f %%) — 3.5–6.5 kHz 부근의 좁은 EQ 컷(디에서/벨)이나 보컬·심벌·기타 등 고중역 악기 레벨을 점검하고 재측정하세요.", severity, c, peakLo ?? 0, peakHi ?? 0, p, threshold, share))
+                } else if let ex = anyDouble(row["region_excess_db"]) {
+                    hints.append(String(format: "스펙트럴 문제 harshness(3.5–6.5 kHz 거칠음, %@): 3.5–6.5 kHz 영역 평균이 인접 영역 평균보다 %+.1f dB 높음(임계 ≥ %.1f dB, share %.1f %%) — 3.5–6.5 kHz 대역 레벨·디에서를 점검하고 재측정하세요.", severity, ex, threshold, share))
+                }
+            case "sibilance":
+                if let p = anyDouble(row["prominence_db"]), let c = peakCenter {
+                    hints.append(String(format: "스펙트럴 문제 sibilance(5–8 kHz 치찰음, %@): 1/3옥타브 밴드 %.0f Hz(%.0f–%.0f Hz)가 주변 대역 평균보다 %+.1f dB 돌출(임계 ≥ %.1f dB, share %.1f %%) — 5–8 kHz 디에서(드포인트)나 하이셸프를 점검한 뒤 재측정하세요.", severity, c, peakLo ?? 0, peakHi ?? 0, p, threshold, share))
+                }
+            case "resonance":
+                if let p = anyDouble(row["prominence_db"]), let c = peakCenter {
+                    hints.append(String(format: "스펙트럴 문제 resonance(공진, %@): 1/3옥타브 밴드 %.0f Hz(%.0f–%.0f Hz)가 주변 대역 평균보다 %+.1f dB 돌출(임계 ≥ %.1f dB, share %.1f %%) — 해당 주파수 부근의 좁은 Q EQ 컷으로 시도한 뒤 analyze_range로 재측정하세요.", severity, c, peakLo ?? 0, peakHi ?? 0, p, threshold, share))
+                }
+            case "sub_bass_phase_cancellation":
+                let corr = anyDouble(row["sub_bass_correlation"]) ?? 0.0
+                hints.append(String(format: "스펙트럴 문제 sub_bass_phase_cancellation(<80 Hz 위상 상쇄, %@): 80 Hz 저역통과 L/R 상관도 %+.3f(임계 < %.2f), <80 Hz share %.1f %% — 서브베이스 레이어의 극성·지연(모노화)을 점검하고 mono_compatibility·sub_bass를 재측정하세요.", severity, corr, subBassCorrelationThreshold, share))
+            default:
+                break
+            }
+        }
+        if let mono = analysis["mono_compatibility"] as? [String: Any], let rating = mono["rating"] as? String, rating == "caution" || rating == "poor" {
+            let problems = mono["problem_bands"] as? [String] ?? []
+            let problemText = problems.isEmpty ? "뚜렷한 문제 대역 없음" : "문제 대역 " + problems.joined(separator: ", ")
+            hints.append("모노 호환성 \(rating): 모노 합산 손실 \(fmt(anyDouble(mono["fold_down_loss_db"]), 2, suffix: " dB"))(상관도 \(fmt(anyDouble(mono["phase_correlation"]), 3))), \(problemText) — 폭 확장·스테레오 딜레이·역상 처리나 해당 대역의 사이드 성분을 점검하고 analyze_range로 mono_compatibility를 재측정하세요.")
         }
         return hints
+    }
+
+    /// Top-level `actionable_hints` for analyze_range (safety flags + spectral issues + mono compatibility).
+    private static func topLevelDiagnosticHints(analysis: [String: Any]) -> [String] {
+        var hints = flagHints(analysis: analysis)
+        hints.append(contentsOf: spectralAndMonoHints(analysis: analysis))
+        if hints.isEmpty {
+            hints.append("관측된 스펙트럴 문제·모노 호환성 경고·안전 플래그가 없습니다 — 현재 설정을 유지하세요. 변경 전후 비교는 compare_ranges로, 장르 목표 대비 확인은 analyze_range(target_genre: …)로 할 수 있습니다.")
+        } else {
+            hints.append("수정 후에는 analyze_range로 재측정하고 compare_ranges로 A→B 차이를 확인하세요.")
+        }
+        return hints
+    }
+
+    // MARK: - v0.12: reference audio comparison (LUFS-matched)
+
+    private static func analysisBands8(_ analysis: [String: Any]) -> [[String: Any]] {
+        return (analysis["spectrum"] as? [String: Any] ?? [:])["bands"] as? [[String: Any]] ?? []
+    }
+
+    private static func analysisThirdOctave(_ analysis: [String: Any]) -> [[String: Any]] {
+        return (analysis["spectrum"] as? [String: Any] ?? [:])["third_octave_bands"] as? [[String: Any]] ?? []
+    }
+
+    private static func refPair(_ mixValue: Double?, _ refValue: Double?, digits: Int = 2) -> [String: Any] {
+        var obj: [String: Any] = ["mix": comparisonValue(mixValue, digits), "ref": comparisonValue(refValue, digits)]
+        if let m = mixValue, let r = refValue, m.isFinite, r.isFinite { obj["delta"] = alRound(m - r, digits) } else { obj["delta"] = NSNull() }
+        return obj
+    }
+
+    /// v0.12: 8-band LUFS-matched deltas: (mix band energy − mix LUFS) − (ref band energy − ref LUFS).
+    /// Positive = the mix is louder than the reference in that band once both are matched to the same loudness.
+    public static func referenceBandComparison(mix: [String: Any], reference: [String: Any]) -> (rows: [[String: Any]], distanceRmsDb: Double?, validCount: Int) {
+        let lufsMix = nestedNumber(mix, ["loudness", "integrated_lufs"])
+        let lufsRef = nestedNumber(reference, ["loudness", "integrated_lufs"])
+        let mixBands = analysisBands8(mix)
+        let refBands = analysisBands8(reference)
+        var rows: [[String: Any]] = []
+        var sumSq = 0.0
+        var valid = 0
+        let count = min(mixBands.count, refBands.count)
+        for i in 0..<count {
+            let mb = mixBands[i]
+            let rb = refBands[i]
+            let id = (mb["id"] as? String) ?? (rb["id"] as? String) ?? "band\(i)"
+            let eMix = nestedNumber(mb, ["energy_dbfs"])
+            let eRef = nestedNumber(rb, ["energy_dbfs"])
+            let hzLow: Any = (mb["hz_low"] ?? rb["hz_low"]) ?? NSNull()
+            let hzHigh: Any = (mb["hz_high"] ?? rb["hz_high"]) ?? NSNull()
+            let mixShare = nestedNumber(mb, ["share_pct"]) ?? 0.0
+            let refShare = nestedNumber(rb, ["share_pct"]) ?? 0.0
+            let active = max(mixShare, refShare) >= referenceBandActiveSharePct
+            var relMix: Double? = nil
+            var relRef: Double? = nil
+            var delta: Double? = nil
+            if let em = eMix, let lm = lufsMix { relMix = em - lm }
+            if let er = eRef, let lr = lufsRef { relRef = er - lr }
+            if let a = relMix, let b = relRef {
+                delta = a - b
+                if active {
+                    sumSq += delta! * delta!
+                    valid += 1
+                }
+            }
+            rows.append([
+                "id": id,
+                "hz_low": hzLow,
+                "hz_high": hzHigh,
+                "mix_energy_dbfs": comparisonValue(eMix, 2),
+                "ref_energy_dbfs": comparisonValue(eRef, 2),
+                "mix_rel_lufs_db": comparisonValue(relMix, 2),
+                "ref_rel_lufs_db": comparisonValue(relRef, 2),
+                "delta_db": comparisonValue(delta, 2),
+                "mix_share_pct": comparisonValue(mixShare, 2),
+                "ref_share_pct": comparisonValue(refShare, 2),
+                "active": active
+            ] as [String: Any])
+        }
+        let rms: Double? = valid > 0 ? sqrt(sumSq / Double(valid)) : nil
+        return (rows, rms, valid)
+    }
+
+    /// v0.12: 1/3-octave (30 bands, 25 Hz–20 kHz) LUFS-matched deltas + largest deviations.
+    private static func thirdOctaveComparison(mix: [String: Any], reference: [String: Any]) -> (rows: [[String: Any]], largest: [[String: Any]], distanceRmsDb: Double?) {
+        let lufsMix = nestedNumber(mix, ["loudness", "integrated_lufs"])
+        let lufsRef = nestedNumber(reference, ["loudness", "integrated_lufs"])
+        let mixBands = analysisThirdOctave(mix)
+        let refBands = analysisThirdOctave(reference)
+        var rows: [[String: Any]] = []
+        var withDelta: [(Double, [String: Any])] = []
+        var sumSq = 0.0
+        var valid = 0
+        let count = min(mixBands.count, refBands.count)
+        for i in 0..<count {
+            let mb = mixBands[i]
+            let rb = refBands[i]
+            let center = nestedNumber(mb, ["center_hz"]) ?? nestedNumber(rb, ["center_hz"]) ?? 0.0
+            let eMix = nestedNumber(mb, ["energy_dbfs"])
+            let eRef = nestedNumber(rb, ["energy_dbfs"])
+            let hzLow: Any = (mb["hz_low"] ?? rb["hz_low"]) ?? NSNull()
+            let hzHigh: Any = (mb["hz_high"] ?? rb["hz_high"]) ?? NSNull()
+            let mixShare = nestedNumber(mb, ["share_pct"]) ?? 0.0
+            let refShare = nestedNumber(rb, ["share_pct"]) ?? 0.0
+            let active = max(mixShare, refShare) >= thirdOctaveActiveSharePct
+            var relMix: Double? = nil
+            var relRef: Double? = nil
+            var delta: Double? = nil
+            if let em = eMix, let lm = lufsMix { relMix = em - lm }
+            if let er = eRef, let lr = lufsRef { relRef = er - lr }
+            if let a = relMix, let b = relRef {
+                delta = a - b
+                if active {
+                    sumSq += delta! * delta!
+                    valid += 1
+                }
+            }
+            var row: [String: Any] = [
+                "center_hz": center,
+                "hz_low": hzLow,
+                "hz_high": hzHigh,
+                "mix_energy_dbfs": comparisonValue(eMix, 2),
+                "ref_energy_dbfs": comparisonValue(eRef, 2),
+                "mix_rel_lufs_db": comparisonValue(relMix, 2),
+                "ref_rel_lufs_db": comparisonValue(relRef, 2),
+                "delta_db": comparisonValue(delta, 2),
+                "mix_share_pct": alRound(mixShare, 2),
+                "ref_share_pct": alRound(refShare, 2),
+                "active": active
+            ]
+            if let d = delta, refShare >= thirdOctaveActiveSharePct {
+                row["abs_delta_db"] = alRound(abs(d), 2)
+                withDelta.append((abs(d), row))
+            }
+            rows.append(row)
+        }
+        let sorted = withDelta.sorted { $0.0 > $1.0 }.prefix(5).map { $0.1 }
+        let rms: Double? = valid > 0 ? sqrt(sumSq / Double(valid)) : nil
+        return (rows, Array(sorted), rms)
+    }
+
+    /// v0.12: LUFS-matched comparison of a mix analysis against an external reference track analysis.
+    public static func referenceComparison(mix: [String: Any], reference: [String: Any], referenceInfo: [String: Any] = [:]) -> [String: Any] {
+        let mixLufs = nestedNumber(mix, ["loudness", "integrated_lufs"])
+        let refLufs = nestedNumber(reference, ["loudness", "integrated_lufs"])
+        let bandCmp = referenceBandComparison(mix: mix, reference: reference)
+        let third = thirdOctaveComparison(mix: mix, reference: reference)
+
+        let mixLev = mix["levels"] as? [String: Any] ?? [:]
+        let refLev = reference["levels"] as? [String: Any] ?? [:]
+        let mixDyn = mix["dynamics"] as? [String: Any] ?? [:]
+        let refDyn = reference["dynamics"] as? [String: Any] ?? [:]
+        let mixSt = mix["stereo"] as? [String: Any] ?? [:]
+        let refSt = reference["stereo"] as? [String: Any] ?? [:]
+        let dynamics: [String: Any] = [
+            "crest_factor_db": refPair(nestedNumber(mixLev, ["crest_factor_db"]), nestedNumber(refLev, ["crest_factor_db"])),
+            "loudness_range_hint_lu": refPair(nestedNumber(mixDyn, ["loudness_range_hint_lu"]), nestedNumber(refDyn, ["loudness_range_hint_lu"])),
+            "rms_range_db": refPair(nestedNumber(mixDyn, ["rms_range_db"]), nestedNumber(refDyn, ["rms_range_db"]))
+        ]
+        let mixRating: Any = (mix["mono_compatibility"] as? [String: Any])?["rating"] ?? NSNull()
+        let refRating: Any = (reference["mono_compatibility"] as? [String: Any])?["rating"] ?? NSNull()
+        let stereo: [String: Any] = [
+            "phase_correlation": refPair(nestedNumber(mixSt, ["phase_correlation"]), nestedNumber(refSt, ["phase_correlation"]), digits: 4),
+            "mono_sum_loss_db": refPair(nestedNumber(mixSt, ["mono_sum_loss_db"]), nestedNumber(refSt, ["mono_sum_loss_db"])),
+            "side_mid_ratio_db": refPair(nestedNumber(mixSt, ["side_mid_ratio_db"]), nestedNumber(refSt, ["side_mid_ratio_db"])),
+            "stereo_balance_db": refPair(nestedNumber(mixSt, ["stereo_balance_db"]), nestedNumber(refSt, ["stereo_balance_db"])),
+            "mono_compatibility_rating": ["mix": mixRating, "ref": refRating] as [String: Any]
+        ]
+
+        var flags: [String] = []
+        var overBands: [String] = []
+        var underBands: [String] = []
+        for row in bandCmp.rows {
+            guard let d = anyDouble(row["delta_db"]) else { continue }
+            let id = row["id"] as? String ?? "band"
+            if d >= referenceBandNotableDeltaDb { overBands.append(id) }
+            else if d <= -referenceBandNotableDeltaDb { underBands.append(id) }
+        }
+        if !overBands.isEmpty { flags.append("mix_bands_above_reference") }
+        if !underBands.isEmpty { flags.append("mix_bands_below_reference") }
+        let crestPair = dynamics["crest_factor_db"] as? [String: Any] ?? [:]
+        if let d = anyDouble(crestPair["delta"]), d <= crestReductionDb { flags.append("crest_lower_than_reference") }
+        let corrPair = stereo["phase_correlation"] as? [String: Any] ?? [:]
+        if let d = anyDouble(corrPair["delta"]), d <= phaseCorrelationDropThreshold { flags.append("phase_correlation_lower_than_reference") }
+        let monoLossPair = stereo["mono_sum_loss_db"] as? [String: Any] ?? [:]
+        if let d = anyDouble(monoLossPair["delta"]), d <= monoLossWorsenDb { flags.append("mono_loss_worse_than_reference") }
+
+        let name = referenceInfo["file_name"] as? String ?? "reference"
+        var rangeText = ""
+        if let s = anyDouble(referenceInfo["start_sec"]), let e = anyDouble(referenceInfo["end_sec"]) {
+            rangeText = String(format: " [%.1f–%.1f s]", s, e)
+        }
+        let lufsText: String
+        if let lm = mixLufs, let lr = refLufs {
+            lufsText = String(format: "LUFS mix %.1f vs ref %.1f (Δ %+.1f LU → 레퍼런스 음량 기준 보정)", lm, lr, lm - lr)
+        } else {
+            lufsText = "LUFS n/a"
+        }
+        var bandParts: [String] = []
+        for row in bandCmp.rows {
+            if let d = anyDouble(row["delta_db"]) {
+                bandParts.append("\(row["id"] as? String ?? "?") \(String(format: "%+.1f", d))")
+            }
+        }
+        var summary = "ref \"\(name)\"\(rangeText): \(lufsText) · 8밴드 Δ dB(\(bandParts.joined(separator: ", "))) · 8밴드 RMS 거리 \(fmt(bandCmp.distanceRmsDb, 2, suffix: " dB"))"
+        if let top = third.largest.first, let c = anyDouble(top["center_hz"]), let d = anyDouble(top["delta_db"]) {
+            summary += String(format: " · 최대 1/3옥타브 Δ %.0f Hz %+.1f dB", c, d)
+        }
+        summary += " · crest Δ \(fmt(anyDouble(crestPair["delta"]), 2, suffix: " dB")) · 상관 Δ \(fmt(anyDouble(corrPair["delta"]), 3))"
+        if !flags.isEmpty { summary += " · flags: " + flags.joined(separator: ", ") }
+
+        let gainDb: Double? = (mixLufs != nil && refLufs != nil) ? (refLufs! - mixLufs!) : nil
+        let deltaLufs: Double? = (mixLufs != nil && refLufs != nil) ? (mixLufs! - refLufs!) : nil
+        var out: [String: Any] = [
+            "reference": referenceInfo,
+            "loudness_matching": [
+                "mix_lufs": comparisonValue(mixLufs, 2),
+                "ref_lufs": comparisonValue(refLufs, 2),
+                "delta_lufs": comparisonValue(deltaLufs, 2),
+                "gain_to_match_ref_db": comparisonValue(gainDb, 2),
+                "matched_to": "reference_integrated_lufs",
+                "note": "대역 delta_db = (mix 밴드 energy_dbfs − mix integrated_lufs) − (ref 밴드 energy_dbfs − ref integrated_lufs). 양수 = 같은 음량(LUFS) 기준에서 mix의 그 대역이 레퍼런스보다 큼. integrated LUFS의 K-weighting을 근사한 상대 레벨 비교입니다."
+            ] as [String: Any],
+            "bands_8": bandCmp.rows,
+            "bands_8_distance_rms_db": comparisonValue(bandCmp.distanceRmsDb, 2),
+            "third_octave": [
+                "band_count": third.rows.count,
+                "distance_rms_db": comparisonValue(third.distanceRmsDb, 2),
+                "largest_deltas": third.largest,
+                "bands": third.rows
+            ] as [String: Any],
+            "dynamics": dynamics,
+            "stereo": stereo,
+            "flags": flags,
+            "bands_above_reference": overBands,
+            "bands_below_reference": underBands,
+            "summary": summary,
+            "method": [
+                "input": "analyze_range 결과(mix)·로컬 레퍼런스 파일(48 kHz 스테레오 변환 후 같은 MixAnalyzer로 분석)으로 계산한 파생 지표. 원음은 반환하지 않습니다.",
+                "loudness_matching": "두 구간을 레퍼런스 integrated_lufs에 맞춘 것으로 보고 밴드별 상대 레벨 차이를 계산",
+                "bands_8": "8밴드 energy_dbfs − integrated_lufs 차이(dB)",
+                "third_octave": "1/3옥타브 30밴드(25 Hz–20 kHz) 별 같은 LUFS-매칭 delta_db. ref_share_pct ≥ 0.2 % 밴드 중 |delta| 상위 5개를 largest_deltas로",
+                "flags": "mix_bands_above/below_reference = 8밴드 |delta_db| ≥ 3 dB 밴드 존재; crest_lower_than_reference = Δcrest ≤ −2 dB; phase_correlation_lower_than_reference = Δcorr ≤ −0.15; mono_loss_worse_than_reference = Δmono_sum_loss ≤ −1 dB",
+                "bands_8_distance_rms_db": "mix 또는 ref share ≥ 0.5 %인 활성 8밴드의 LUFS-매칭 delta RMS(dB) — 작을수록 레퍼런스와 톤 밸런스가 가까움(누설만 있는 밴드 제외)"
+            ] as [String: Any],
+            "definitions": [
+                "delta_db": "(mix 밴드 레벨 − mix LUFS) − (ref 밴드 레벨 − ref LUFS). 양수 = 레퍼런스보다 해당 대역이 두드러짐",
+                "mix_rel_lufs_db": "mix 밴드 energy_dbfs − mix integrated_lufs"
+            ] as [String: Any]
+        ]
+        if let src = referenceInfo["source"] { out["source"] = src }
+        return out
+    }
+
+    /// v0.12: did candidate B move closer to the external reference track than A? (8-band LUFS-matched RMS distance)
+    public static func referenceConvergence(a: [String: Any], b: [String: Any], reference: [String: Any], referenceInfo: [String: Any] = [:]) -> [String: Any] {
+        let cmpA = referenceBandComparison(mix: a, reference: reference)
+        let cmpB = referenceBandComparison(mix: b, reference: reference)
+        let thA = thirdOctaveComparison(mix: a, reference: reference)
+        let thB = thirdOctaveComparison(mix: b, reference: reference)
+        let measured = cmpA.validCount > 0 && cmpB.validCount > 0 && cmpA.distanceRmsDb != nil && cmpB.distanceRmsDb != nil
+        let distAVal = cmpA.distanceRmsDb ?? 0.0
+        let distBVal = cmpB.distanceRmsDb ?? 0.0
+        let deltaDistance = measured ? (distBVal - distAVal) : nil
+        let converged = measured && (distBVal == 0 || distBVal < distAVal - 1e-9)
+        var improved: [String] = []
+        var regressed: [String] = []
+        var unchanged: [String] = []
+        var bandDistances: [String: Any] = [:]
+        let count = min(cmpA.rows.count, cmpB.rows.count)
+        for i in 0..<count {
+            let ra = cmpA.rows[i]
+            let rb = cmpB.rows[i]
+            guard let da = anyDouble(ra["delta_db"]), let db = anyDouble(rb["delta_db"]) else { continue }
+            let id = (ra["id"] as? String) ?? (rb["id"] as? String) ?? "band\(i)"
+            let active = ((ra["active"] as? Bool) ?? false) || ((rb["active"] as? Bool) ?? false)
+            bandDistances[id] = [
+                "delta_a_db": alRound(da, 2),
+                "delta_b_db": alRound(db, 2),
+                "abs_delta_a_db": alRound(abs(da), 2),
+                "abs_delta_b_db": alRound(abs(db), 2),
+                "delta_change_db": alRound(abs(db) - abs(da), 2),
+                "active": active
+            ] as [String: Any]
+            guard active else { continue }
+            if abs(db) < abs(da) - 0.01 { improved.append(id) }
+            else if abs(db) > abs(da) + 0.01 { regressed.append(id) }
+            else { unchanged.append(id) }
+        }
+        let directionText: String
+        if let dd = deltaDistance {
+            if dd < 0 { directionText = "closer to reference" }
+            else if dd > 0 { directionText = "farther from reference" }
+            else { directionText = "unchanged" }
+        } else {
+            directionText = "n/a"
+        }
+        let name = referenceInfo["file_name"] as? String ?? "reference"
+        let thDelta: String
+        if let ta = thA.distanceRmsDb, let tb = thB.distanceRmsDb {
+            thDelta = String(format: " · 1/3옥타브 RMS %.2f → %.2f dB", ta, tb)
+        } else {
+            thDelta = ""
+        }
+        var summary: String = String(format: "reference(%@) convergence: 8밴드 RMS %.2f → %.2f dB (Δ %+.2f) — B %@ · improved %d", name, distAVal, distBVal, deltaDistance ?? 0.0, directionText, improved.count)
+        summary += " [" + improved.joined(separator: ", ") + "]"
+        summary += " · regressed \(regressed.count)"
+        if !regressed.isEmpty { summary += " [" + regressed.joined(separator: ", ") + "]" }
+        summary += " · converged: " + (converged ? "true" : "false")
+        summary += thDelta
+        return [
+            "reference_file_name": name,
+            "distance_a_db": comparisonValue(cmpA.distanceRmsDb, 2),
+            "distance_b_db": comparisonValue(cmpB.distanceRmsDb, 2),
+            "delta_distance_db": comparisonValue(deltaDistance, 2),
+            "converged": converged,
+            "improved_bands": improved,
+            "regressed_bands": regressed,
+            "unchanged_bands": unchanged,
+            "band_distances": bandDistances,
+            "distance_third_octave_a_db": comparisonValue(thA.distanceRmsDb, 2),
+            "distance_third_octave_b_db": comparisonValue(thB.distanceRmsDb, 2),
+            "summary": summary,
+            "definition": [
+                "distance_db": "mix 또는 ref share ≥ 0.5 %인 활성 8밴드 LUFS-매칭 delta_db의 RMS(dB) — 작을수록 레퍼런스 톤 밸런스에 가까움",
+                "delta_distance_db": "distance_b − distance_a (음수 = B가 A보다 레퍼런스에 가까워짐)",
+                "converged": "B의 거리가 0이거나 A보다 작으면 true"
+            ] as [String: Any]
+        ]
+    }
+
+    // MARK: - Quick meter (main-window live 8-band + correlation, v0.12)
+
+    public struct QuickMeterResult {
+        public let bandSharesPct: [Double]
+        public let bandEnergyDbfs: [Double?]
+        public let correlation: Double?
+    }
+
+    /// Lightweight live meter for the main window: 8-band shares (Hann 2048 FFT, hop 2048, at most
+    /// `maxFrames` frames) + L/R correlation from the time-domain sums. Derived measurement only.
+    public static func quickMeter(left: [Float], right: [Float], sampleRate: Int = ALSampleRate, maxFrames: Int = 24) -> QuickMeterResult {
+        let n = min(left.count, right.count)
+        var sumL2 = 0.0, sumR2 = 0.0, sumLR = 0.0
+        for i in 0..<n {
+            let l = Double(left[i])
+            let r = Double(right[i])
+            sumL2 += l * l
+            sumR2 += r * r
+            sumLR += l * r
+        }
+        let denom = sqrt(sumL2 * sumR2)
+        let correlation: Double? = denom > 0 ? max(-1.0, min(1.0, sumLR / denom)) : nil
+
+        let nfft = fftSize
+        let half = nfft / 2
+        let hop = nfft
+        var hann = [Double](repeating: 0, count: nfft)
+        var windowSumSq = 0.0
+        for i in 0..<nfft {
+            let w = 0.5 - 0.5 * cos(2.0 * Double.pi * Double(i) / Double(nfft))
+            hann[i] = w
+            windowSumSq += w * w
+        }
+        var binPowerSum = [Double](repeating: 0, count: half)
+        var frames = 0
+        if n > 0 && windowSumSq > 0 {
+            let totalFrames: Int = n <= nfft ? 1 : ((n - nfft) / hop + 1)
+            let stride = max(1, Int(ceil(Double(totalFrames) / Double(max(1, maxFrames)))))
+            var frame = [Double](repeating: 0, count: nfft)
+            var idx = 0
+            while idx < totalFrames && frames < maxFrames {
+                let start = idx * hop
+                for i in 0..<nfft {
+                    let j = start + i
+                    if j < n {
+                        frame[i] = 0.5 * (Double(left[j]) + Double(right[j])) * hann[i]
+                    } else {
+                        frame[i] = 0.0
+                    }
+                }
+                let mags = Radix2FFT.magnitudes(frame)
+                if mags.count == half {
+                    for k in 1..<half { binPowerSum[k] += mags[k] * mags[k] }
+                    frames += 1
+                }
+                idx += stride
+            }
+        }
+        let scale = (frames > 0) ? (2.0 / (Double(nfft) * windowSumSq * Double(frames))) : 0.0
+        let binHz = Double(sampleRate) / Double(nfft)
+        var bandMS = [Double](repeating: 0, count: bands.count)
+        var totalMS = 0.0
+        if scale > 0 {
+            var binMS = [Double](repeating: 0, count: half)
+            for k in 1..<half { binMS[k] = binPowerSum[k] * scale }
+            for (bi, band) in bands.enumerated() {
+                var sum = 0.0
+                let kLo = max(1, Int(ceil(band.hzLow / binHz)))
+                let kHi = min(half - 1, Int(ceil(band.hzHigh / binHz)) - 1)
+                if kLo <= kHi {
+                    for k in kLo...kHi { sum += binMS[k] }
+                }
+                bandMS[bi] = sum
+                totalMS += sum
+            }
+        }
+        var shares: [Double] = []
+        var levels: [Double?] = []
+        for ms in bandMS {
+            shares.append(totalMS > 0 ? 100.0 * ms / totalMS : 0.0)
+            levels.append(ms > 0 && ms.isFinite ? 10.0 * log10(ms) : nil)
+        }
+        return QuickMeterResult(bandSharesPct: shares, bandEnergyDbfs: levels, correlation: correlation)
     }
 
     // MARK: - Entry point
@@ -742,6 +1583,9 @@ public enum MixAnalyzer {
             "bands": spec.bands
         ]
         spectrum["band_edges_hz"] = bands.map { ["id": $0.id, "hz_low": $0.hzLow, "hz_high": $0.hzHigh] as [String: Any] }
+        // v0.12: 1/3-octave fine spectrum (30 bands, 25 Hz–20 kHz) for precise peak comparison & issues.
+        spectrum["third_octave_bands"] = spec.thirdOctaveBands
+        spectrum["third_octave_band_count"] = spec.thirdOctaveBands.count
 
         // v0.8: tone balance summary (macro-band shares and spectral tilt).
         var toneBalance: [String: Any] = [
@@ -767,6 +1611,21 @@ public enum MixAnalyzer {
         }
         let summary = "peak \(fmt(peakMaxDb, suffix: " dBFS")) · RMS \(fmt(overallRmsDb, suffix: " dBFS")) · crest \(fmt(crestDb, suffix: " dB")) · headroom \(fmt(headroomDb, suffix: " dB")) · LUFS \(fmt(loud.integrated)) · correlation \(fmt(correlation)) · mono loss \(fmt(monoLossDb, suffix: " dB")) · centroid \(fmt(spec.centroidHz, 0, suffix: " Hz")) · dominant band \(spec.dominantBand ?? "n/a") · tone \(toneText)"
 
+        // --- v0.12: spectral issues (resonance/boxiness/harshness/sibilance/sub-bass) & mono compatibility ---
+        let subCorr: Double? = isSilent ? nil : subBassCorrelation(left: left, right: right, n: n, sampleRate: sampleRate)
+        let thirdTotalMS = spec.thirdOctaveMS.reduce(0.0, +)
+        let thirdStereoTotal = spec.thirdOctaveStereoMS.reduce(0.0, +)
+        let useStereoThird = spec.thirdOctaveStereoMS.count == spec.thirdOctaveMS.count && thirdStereoTotal > 0
+        var subMS = 0.0
+        for (i, c) in thirdOctaveCenters.enumerated() where c < subBassLowpassHz && i < spec.thirdOctaveMS.count {
+            subMS += useStereoThird ? spec.thirdOctaveStereoMS[i] : spec.thirdOctaveMS[i]
+        }
+        let subShareTotal = useStereoThird ? thirdStereoTotal : thirdTotalMS
+        let subSharePct = subShareTotal > 0 ? 100.0 * subMS / subShareTotal : 0.0
+        let spectralIssues = buildSpectralIssues(thirdOctaveMS: spec.thirdOctaveMS, thirdOctaveStereoMS: spec.thirdOctaveStereoMS, subCorrelation: subCorr, isSilent: isSilent)
+        let monoEnergyPct: Double? = stereoPower > 0 ? 100.0 * monoPower / stereoPower : nil
+        let monoCompat = buildMonoCompatibility(overallLossDb: monoLossDb, correlation: correlation, monoEnergyPct: monoEnergyPct, bandMonoMS: spec.bandMonoMS, bandStereoMS: spec.bandStereoMS, bandShares: spec.bandStereoSharePctExact, subCorrelation: subCorr, subSharePct: subSharePct, isSilent: isSilent)
+
         var obj: [String: Any] = [
             "duration_ms": durationMs,
             "sample_rate_hz": sampleRate,
@@ -780,6 +1639,8 @@ public enum MixAnalyzer {
             "loudness": loudness,
             "spectrum": spectrum,
             "tone_balance": toneBalance,
+            "spectral_issues": spectralIssues,
+            "mono_compatibility": monoCompat,
             "flags": flags,
             "warnings": warnings,
             "method": [
@@ -790,17 +1651,30 @@ public enum MixAnalyzer {
                 "low_phase_correlation_threshold": lowPhaseCorrelationThreshold,
                 "stereo_imbalance_threshold_db": stereoImbalanceThresholdDb,
                 "loudness": "ITU-R BS.1770-4 K-weighting biquads (48 kHz), 400 ms blocks 75 % overlap, absolute gate -70 LUFS, relative gate -10 LU",
-                "spectrum": "Hann-windowed 2048-point FFT (hop 1024), mono mix 0.5L+0.5R, per-band mean-square integrated over analyzed frames",
+                "spectrum": "Hann-windowed 2048-point FFT (hop 1024), mono mix 0.5L+0.5R, per-band mean-square integrated over analyzed frames; third_octave_bands = 1/3-octave 30 bands (25 Hz–20 kHz, edges center/2^(1/6)..center*2^(1/6))",
                 "tone_balance": "macro-band share sums of the 8-band share_pct (low=sub+bass, low_mid=low_mid, mid=mid, high=high_mid+presence, air=brilliance+air); tilt_db = 10*log10((high+air share)/(low share))",
                 "loudness_range_hint_lu": "momentary_max_lufs - integrated_lufs (짧은 구간 다이나믹 힌트; EBU LRA 대체가 아님)",
+                "spectral_issues": "1/3옥타브 30밴드에서 돌출 공진(boxiness 200–400 Hz·harshness 3.5–6.5 kHz·sibilance 5–8 kHz·resonance)과 80 Hz 저역통과 서브베이스(<80 Hz) 위상 상쇄를 결정론적 임계치로 검출(원인 단정 없음)",
+                "mono_compatibility": "모노 합(0.5L+0.5R)과 스테레오 평균 에너지의 밴드별·전체 손실(dB), 상관도, 서브베이스 상관도로 모노 호환성을 good/caution/poor로 판정",
+                "actionable_hints": "플래그·스펙트럴 문제·모노 호환성 경고에서 나온 측정 수치 인용 점검 힌트(원인 단정 없음)",
+                "reference_comparison": "analyze_range/compare_ranges의 선택 인자 reference_path(reference_start_sec·reference_end_sec)로 로컬 레퍼런스 파일을 읽어 LUFS-매칭 8밴드·1/3옥타브 차이, 다이내믹·스테레오 차이를 reference_comparison으로 반환",
                 "target_comparison": "analyze_range의 선택 인자 target_genre(\(targetProfileIds.joined(separator: ", ")))로 장르 목표 프로파일과 비교한 편차(관측값 − 목표 중앙값)를 target_comparison에 반환"
             ] as [String: Any]
         ]
+        obj["actionable_hints"] = topLevelDiagnosticHints(analysis: obj)
+        var enrichedSummary = summary
+        if let issueCodes = spectralIssues["codes"] as? [String], !issueCodes.isEmpty {
+            enrichedSummary += " · spectral_issues: " + issueCodes.joined(separator: ", ")
+        }
+        if let rating = monoCompat["rating"] as? String, rating != "unknown" {
+            enrichedSummary += " · mono: \(rating) (\(fmt(monoLossDb, 2, suffix: " dB")))"
+        }
+        obj["summary"] = enrichedSummary
         if let raw = targetGenre, let profile = resolveTargetProfile(raw) {
             let target = compareToTarget(analysis: obj, profile: profile)
             obj["target_comparison"] = target
             if let targetSummary = target["summary"] as? String {
-                obj["summary"] = summary + " · " + targetSummary
+                obj["summary"] = enrichedSummary + " · " + targetSummary
             }
         }
         return obj
@@ -912,6 +1786,19 @@ public enum MixAnalyzer {
         public let framesAnalyzed: Int
         /// v0.8: unrounded per-band share percentages (same order as `bands`) for internal tone math.
         public let bandSharePctExact: [Double]
+        /// v0.12: 1/3-octave band objects (30 bands, 25 Hz–20 kHz) with energy_dbfs & share_pct.
+        public let thirdOctaveBands: [[String: Any]]
+        /// v0.12: unrounded 1/3-octave band mean-square energies (same order as thirdOctaveBands).
+        public let thirdOctaveMS: [Double]
+        /// v0.12: 8-band stereo mean-square (0.5·(|L|²+|R|²)) for per-band mono fold-down loss.
+        public let bandStereoMS: [Double]
+        /// v0.12: 8-band mono-mix mean-square (same as the 8-band energy_dbfs source).
+        public let bandMonoMS: [Double]
+        /// v0.12: 8-band stereo mean-square share percentages (100·band / total stereo) — used for band
+        /// significance in mono compatibility so fully cancelled (out-of-phase) bands still count.
+        public let bandStereoSharePctExact: [Double]
+        /// v0.12: 1/3-octave stereo mean-square energies (same order as thirdOctaveBands).
+        public let thirdOctaveStereoMS: [Double]
     }
 
     public static func computeSpectrum(left: [Float], right: [Float], n: Int, sampleRate: Int = ALSampleRate) -> SpectrumResult {
@@ -926,27 +1813,39 @@ public enum MixAnalyzer {
         }
 
         var binPowerSum = [Double](repeating: 0, count: half)
+        var stereoBinPowerSum = [Double](repeating: 0, count: half)
         var frames = 0
         if n > 0 && windowSumSq > 0 {
             let totalFrames: Int = n <= nfft ? 1 : ((n - nfft) / fftHop + 1)
             let stride = max(1, Int(ceil(Double(totalFrames) / Double(maxSpectralFrames))))
             var idx = 0
             var frame = [Double](repeating: 0, count: nfft)
+            var frameL = [Double](repeating: 0, count: nfft)
+            var frameR = [Double](repeating: 0, count: nfft)
             while idx < totalFrames {
                 let start = idx * fftHop
                 for i in 0..<nfft {
                     let j = start + i
                     if j < n {
-                        let mono = 0.5 * (Double(left[j]) + Double(right[j]))
+                        let l = Double(left[j])
+                        let r = Double(right[j])
+                        let mono = 0.5 * (l + r)
                         frame[i] = mono * hann[i]
+                        frameL[i] = l * hann[i]
+                        frameR[i] = r * hann[i]
                     } else {
                         frame[i] = 0.0
+                        frameL[i] = 0.0
+                        frameR[i] = 0.0
                     }
                 }
                 let mags = Radix2FFT.magnitudes(frame)
-                if mags.count == half {
+                let magsL = Radix2FFT.magnitudes(frameL)
+                let magsR = Radix2FFT.magnitudes(frameR)
+                if mags.count == half && magsL.count == half && magsR.count == half {
                     for k in 1..<half {
                         binPowerSum[k] += mags[k] * mags[k]
+                        stereoBinPowerSum[k] += 0.5 * (magsL[k] * magsL[k] + magsR[k] * magsR[k])
                     }
                     frames += 1
                 }
@@ -959,8 +1858,12 @@ public enum MixAnalyzer {
 
         // Per-bin mean square (Parseval: meanSquare = 2/(N * sum(w^2)) * mean_frames(sum |X_k|^2)).
         var binMS = [Double](repeating: 0, count: half)
+        var stereoBinMS = [Double](repeating: 0, count: half)
         if scale > 0 {
-            for k in 1..<half { binMS[k] = binPowerSum[k] * scale }
+            for k in 1..<half {
+                binMS[k] = binPowerSum[k] * scale
+                stereoBinMS[k] = stereoBinPowerSum[k] * scale
+            }
         }
 
         var bandMS: [Double] = []
@@ -1012,8 +1915,60 @@ public enum MixAnalyzer {
                 dominantId = band.id
             }
         }
-        let dominant: String? = dominantValue > 0 ? dominantId : nil
-        return SpectrumResult(bands: bandObjects, centroidHz: centroidHz, dominantBand: dominant, framesAnalyzed: frames, bandSharePctExact: shareExact)
+        var dominant: String? {
+            if dominantValue > 0 { return dominantId }
+            return nil
+        }
+        // v0.12: 8-band stereo mean-square (bandMonoMS is the existing mono-mix bandMS).
+        var bandStereoMS: [Double] = []
+        var bandStereoTotal = 0.0
+        for band in bands {
+            var sum = 0.0
+            let kLo = max(1, Int(ceil(band.hzLow / binHz)))
+            let kHi = min(half - 1, Int(ceil(band.hzHigh / binHz)) - 1)
+            if kLo <= kHi {
+                for k in kLo...kHi { sum += stereoBinMS[k] }
+            }
+            bandStereoMS.append(sum)
+            bandStereoTotal += sum
+        }
+        let bandStereoShare: [Double] = bandStereoMS.map { ms in bandStereoTotal > 0 ? 100.0 * ms / bandStereoTotal : 0.0 }
+
+        // v0.12: 1/3-octave bands (30 centers from 25 Hz to 20 kHz, edges center / 2^(1/6) .. center * 2^(1/6)).
+        let edgeFactor = pow(2.0, 1.0 / 6.0)
+        var thirdMS: [Double] = []
+        var thirdTotal = 0.0
+        var thirdStereoMS: [Double] = []
+        for center in thirdOctaveCenters {
+            let lo = center / edgeFactor
+            let hi = center * edgeFactor
+            var sum = 0.0
+            var stereoSum = 0.0
+            let kLo = max(1, Int(ceil(lo / binHz)))
+            let kHi = min(half - 1, Int(ceil(hi / binHz)) - 1)
+            if kLo <= kHi {
+                for k in kLo...kHi {
+                    sum += binMS[k]
+                    stereoSum += stereoBinMS[k]
+                }
+            }
+            thirdMS.append(sum)
+            thirdStereoMS.append(stereoSum)
+            thirdTotal += sum
+        }
+        var thirdObjects: [[String: Any]] = []
+        for (i, center) in thirdOctaveCenters.enumerated() {
+            let ms = thirdMS[i]
+            let share: Any = thirdTotal > 0 ? alRound(100.0 * ms / thirdTotal, 2) : NSNull()
+            thirdObjects.append([
+                "center_hz": center,
+                "hz_low": alRound(center / edgeFactor, 1),
+                "hz_high": alRound(center * edgeFactor, 1),
+                "energy_dbfs": dbPowerOrNull(ms),
+                "share_pct": share
+            ])
+        }
+        return SpectrumResult(bands: bandObjects, centroidHz: centroidHz, dominantBand: dominant, framesAnalyzed: frames, bandSharePctExact: shareExact, thirdOctaveBands: thirdObjects, thirdOctaveMS: thirdMS, bandStereoMS: bandStereoMS, bandMonoMS: bandMS, bandStereoSharePctExact: bandStereoShare, thirdOctaveStereoMS: thirdStereoMS)
     }
 
     // MARK: - v0.7: range comparison (A = reference, B = candidate; delta = B - A)

@@ -1,9 +1,28 @@
-# Auditory Link v0.11
+# Auditory Link v0.12
 
 **한 번 켜면, 기존 AI가 DAW 소리와 세션 데이터를 받는다.** macOS 앱(Dock·메인 창·메뉴 막대)이 DAW에서 재생 중인 출력 소리를 최근 30초간 메모리에만 보관해 측정값·**믹스 진단**·스펙트로그램·(매회 승인된) 원음을 로컬 MCP로 전달하고, v0.4부터는 **REAPER·Ableton Live·Logic Pro·Pro Tools(PTSL) 프로젝트의 세션 전체 데이터**(템포·박자표·플레이헤드·선택·루프·마커/로케이터·마스터 버스·전체 트랙·라우팅·플러그인 체인/파라미터·센드·클립·MIDI 노트·오토메이션)를 에이전트에게 읽기 전용으로 제공합니다.
 
-> 상태: **v0.11** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.11·v0.10 변경점은 아래 [v0.11 변경점](#v011-변경점-2026-12-21)·[v0.10 변경점](#v010-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §17, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) §11·§12. 최신 릴리스: [v0.11.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.11.0) · [v0.10.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.10.0) · [v0.9.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.9.0) · [v0.8.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.8.0) · [v0.7.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.7.0) · [v0.6.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.6.0) · [v0.5.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.5.0).
+> 상태: **v0.12** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.12·v0.11 변경점은 아래 [v0.12 변경점](#v012-변경점-2026-12-22)·[v0.11 변경점](#v011-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §18, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) §11·§12·§13. v0.12.0 구현·CI는 `main`에 반영됐고 태그·Release는 맥북 실기 검증 후 발행 예정입니다(최신 릴리스: [v0.11.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.11.0) · [v0.10.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.10.0) · [v0.9.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.9.0)) · [v0.9.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.9.0) · [v0.8.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.8.0) · [v0.7.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.7.0) · [v0.6.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.6.0) · [v0.5.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.5.0).
 > 원 PRD: `Auditory Link PRD v1.0` → 변경점은 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md).
+
+## v0.12 변경점 (2026-12-22)
+
+- **실제 레퍼런스 오디오 파일 로드 & LUFS-매칭 A/B 비교 (`AudioFileLoader.swift`, `MixAnalyzer.swift`, `AuditoryLinkServer.swift`, `MCPEngine.swift`)**:
+  - macOS `AVFoundation`으로 로컬 레퍼런스 파일(WAV·AIFF·MP3·M4A·AAC·CAF·FLAC)의 지정 구간(기본 0초부터 최대 30초)을 읽어 48 kHz 스테레오 float로 변환(필요 시 `AVAudioConverter` 리샘플, 모노 파일은 L=R 복제)한 뒤 같은 `MixAnalyzer`로 분석합니다.
+  - `analyze_range`·`compare_ranges`(MCP 10툴 계약 유지)와 `POST /v1/analyze`·`/v1/compare`에 선택 인자 **`reference_path` · `reference_start_sec` · `reference_end_sec`** 추가. `reference_path`를 생략하면 메인 창에서 지정한 **기본 레퍼런스**(`POST /v1/reference`, `reference.json` 0600 저장)가 있으면 사용합니다.
+  - 응답 **`reference_comparison`**: `reference`(파일명·구간·원본 샘플레이트/채널·리샘플 여부), `loudness_matching`(mix/ref LUFS·ΔLUFS·레퍼런스 음량에 맞추는 게인), `bands_8`(8밴드 LUFS-매칭 `delta_db` = (mix 밴드 − mix LUFS) − (ref 밴드 − ref LUFS), 양수 = 레퍼런스보다 두드러짐), `bands_8_distance_rms_db`(활성 8밴드: mix 또는 ref share ≥0.5 %의 LUFS-매칭 delta RMS), `third_octave`(1/3옥타브 30밴드 25 Hz–20 kHz `delta_db` 전체 + `largest_deltas` 상위 5), `dynamics`(crest·loudness_range_hint·rms_range Δ), `stereo`(상관·모노 손실·사이드/미드·밸런스 Δ, 모노 등급 비교), `flags`, `summary`, `method`.
+  - `compare_ranges`는 추가로 **`reference_convergence`**(A→B가 레퍼런스 톤 밸런스에 가까워졌는지: 8밴드 LUFS-매칭 delta의 RMS 거리, `distance_a_db`→`distance_b_db`, `delta_distance_db`, `converged`, `improved_bands`/`regressed_bands`, `band_distances`, 1/3옥타브 RMS)를 반환합니다.
+  - 오류: 파일 없음 `NOT_FOUND(reference_not_found)`, 지원하지 않는 형식·디코드 실패 `UNSUPPORTED`, 잘못된 구간·무음 레퍼런스 `BAD_REQUEST`, 큰 파일 `TOO_LARGE`. 레퍼런스 원음은 HTTP/MCP로 전송하지 않습니다(파생 수치만).
+- **정밀 문제 대역(공진/뭉침/치찰음) & 모노 호환성 진단 (`MixAnalyzer.swift`)**:
+  - `spectrum.third_octave_bands`(30밴드: center_hz·hz_low·hz_high·energy_dbfs·share_pct) 추가.
+  - **`spectral_issues`**: 1/3옥타브 밴드가 양옆 ±1밴드보다 높고 ±3~4밴드 측면 평균보다 ≥6 dB 돌출(share ≥0.5 %)하면 공진 피크로 검출 — 200–400 Hz는 `boxiness`, 3.5–6.5 kHz는 `harshness`, 5–8 kHz & ≥8 dB는 `sibilance`, 그 외 `resonance`. 영역 평균이 인접 영역보다 ≥4 dB 높으면(boxiness 200–400 Hz·harshness 3.5–6.5 kHz) 영역 초과로 추가. 80 Hz 2차 저역통과 L/R 상관도 <0.3이고 <80 Hz share ≥2 %이면 `sub_bass_phase_cancellation`(서브베이스 위상 상쇄). `detected`, `count`, `highest_severity`, `codes`, `issues[]`(peak_center_hz·prominence_db·region_excess_db·threshold_db·severity·message), `sub_bass`, `thresholds`, `method`.
+  - **`mono_compatibility`**: 모노 합(0.5L+0.5R) 대 스테레오 평균 에너지의 **밴드별·전체 모노 합산 손실 dB**, 상관도, 서브베이스 상관도로 `good`/`caution`/`poor`(무음은 `unknown`) 판정 — `fold_down_loss_db`, `mono_energy_pct_of_stereo`, `band_losses[8]`, `problem_bands`, `worst_band`, `flags`, `message`.
+  - 두 진단은 `analyze_range` 최상위 **`actionable_hints`**(플래그·스펙트럴 문제·모노 호환성 기반, 수치와 임계치를 인용하며 원인 단정 없음)와 `target_genre`의 `target_comparison.actionable_hints`에 연결됩니다. `summary`에도 `spectral_issues: …`·`mono: …`가 붙습니다.
+- **메인 창 실사용 믹싱 콕핏 (`MainWindowView.swift`, `AppState.swift`, `SessionEngine.swift`, `MCPClientSetup.swift`)**:
+  - **실시간 8밴드 미니 스펙트럼 바 + 스테레오 상관계수 미터**(`MixAnalyzer.quickMeter`, `SessionEngine.recentMiniMeter`, 링 버퍼 최근 1.5초·최대 24 FFT 프레임, 250 ms 주기)와 최근 4초 분석 기반 진단 한 줄(스펙트럴 코드·모노 등급).
+  - **레퍼런스 트랙 드래그 & 드롭 / 파일 선택기**: 메인 창에 레퍼런스 WAV·AIFF·MP3·M4A를 끌어다 놓거나 선택 → 분석 요약(길이·LUFS·crest·리샘플)과 현재 믹스와의 LUFS-매칭 8밴드 Δ 막대·실시간 요약 표시. 지정한 레퍼런스는 서버 기본 레퍼런스로 저장되어 MCP `analyze_range`/`compare_ranges`에서도 (인자 없이) 사용됩니다.
+  - **1클릭 MCP 클라이언트 자동 설정/진단**: Claude Desktop · Cursor · Codex 설치/설정 여부 감지, 설정 스니펫 복사, **자동 설정**(기존 JSON/TOML 설정에 `auditory-link` 항목만 병합, 변경 전 `<설정>.bak` 백업, idempotent), `MCPDoctor.run` 기반 **진단 실행** 결과 표시.
+- 프로토콜 `0.12`, MCP 서버 `0.12.0`, 앱 번들 `0.12.0`. MCP 툴 10개 이름·오류 코드·안전 계약(원음 1회 승인·30초 TTL·60초 쿨다운·수신처 fail-closed·0600 토큰)은 그대로.
 
 ## v0.11 변경점 (2026-12-21)
 

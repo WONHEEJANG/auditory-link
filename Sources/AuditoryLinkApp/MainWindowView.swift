@@ -1,43 +1,54 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 import AuditoryLinkCore
 
-/// v0.11 main window: a real program window (Dock icon + window on launch) showing live capture
-/// state — recording, buffer, peak, recent LUFS, agents/recipients, pending approval, permission —
-/// instead of only a menu-bar icon. The menu-bar extra keeps the detailed controls.
+/// v0.12 main window: a real mixing cockpit — live capture state, level meter,
+/// real-time 8-band mini spectrum + stereo correlation meter, recent LUFS,
+/// reference-track drag & drop / file picker with live LUFS-matched comparison,
+/// and one-click MCP client setup / diagnostics. The menu-bar extra keeps detailed controls.
 struct MainWindowView: View {
     @EnvironmentObject var app: AppState
+    @State private var isReferenceTargeted = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            header
-            LevelMeterView(windows: app.meterWindows)
-                .frame(height: 72)
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                statCard("녹음 상태", value: statusLabel, detail: app.stateDetail, color: statusColor, id: "main-status")
-                statCard("버퍼", value: String(format: "%.1f초", Double(app.bufferAvailableMs) / 1000.0),
-                         detail: "최근 30초 · \(transportLabel) · \(app.passId)", id: "main-buffer")
-                statCard("최근 피크", value: peakText, detail: "최근 구간 최대 dBFS", id: "main-peak")
-                statCard("최근 LUFS", value: lufsText, detail: "최근 최대 10초 · BS.1770-4", id: "main-lufs")
-                statCard("에이전트 · 수신처", value: agentsText, detail: agentsDetail, id: "main-agents")
-                statCard("승인 대기", value: approvalText, detail: approvalDetail,
-                         color: app.approval == nil ? nil : Color(red: 1.0, green: 0.78, blue: 0.35), id: "main-approval")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                header
+                LevelMeterView(windows: app.meterWindows)
+                    .frame(height: 62)
+                liveMetersRow
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                    statCard("녹음 상태", value: statusLabel, detail: app.stateDetail, color: statusColor, id: "main-status")
+                    statCard("버퍼", value: String(format: "%.1f초", Double(app.bufferAvailableMs) / 1000.0),
+                             detail: "최근 30초 · \(transportLabel) · \(app.passId)", id: "main-buffer")
+                    statCard("최근 피크", value: peakText, detail: "최근 구간 최대 dBFS", id: "main-peak")
+                    statCard("최근 LUFS", value: lufsText, detail: "최근 최대 10초 · BS.1770-4", id: "main-lufs")
+                    statCard("에이전트 · 수신처", value: agentsText, detail: agentsDetail, id: "main-agents")
+                    statCard("승인 대기", value: approvalText, detail: approvalDetail,
+                             color: app.approval == nil ? nil : Color(red: 1.0, green: 0.78, blue: 0.35), id: "main-approval")
+                }
+                referenceSection
+                permissionRow
+                if let ctx = app.dawContext {
+                    Text("DAW: \(ctx.connected ? "\(ctx.adapterName ?? "DAW") · \(ctx.projectName ?? "?") · \(ctx.summaryLine)" : ctx.summaryLine)")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.white.opacity(0.65))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                mcpClientSection
+                buttons
+                footer
             }
-            permissionRow
-            if let ctx = app.dawContext {
-                Text("DAW: \(ctx.connected ? "\(ctx.adapterName ?? "DAW") · \(ctx.projectName ?? "?") · \(ctx.summaryLine)" : ctx.summaryLine)")
-                    .font(.system(size: 11.5))
-                    .foregroundColor(.white.opacity(0.65))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            buttons
-            footer
+            .padding(20)
         }
-        .padding(20)
-        .frame(minWidth: 640, minHeight: 460)
+        .frame(minWidth: 720, minHeight: 620)
         .background(Color(red: 0.075, green: 0.08, blue: 0.10))
         .preferredColorScheme(.dark)
-        .onAppear { app.refreshDiagnostics() }
+        .onAppear {
+            app.refreshDiagnostics()
+            app.refreshMCPClients()
+        }
     }
 
     private var header: some View {
@@ -59,6 +70,187 @@ struct MainWindowView: View {
             }
             .accessibilityIdentifier("main-status-badge")
         }
+    }
+
+    // MARK: - v0.12 live meters (8-band mini spectrum + correlation)
+
+    private var liveMetersRow: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("실시간 8밴드 스펙트럼")
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.5))
+                MiniSpectrumView(shares: app.bandShares)
+                    .frame(height: 72)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.05)))
+            .accessibilityIdentifier("main-spectrum")
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("스테레오 상관계수")
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.5))
+                CorrelationMeterView(correlation: app.correlation)
+                Text(app.mixDiagnosticsLine ?? "진단: 재생이 감지되면 스펙트럴 문제·모노 호환성을 표시합니다")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(0.6))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("main-diagnostics-line")
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.05)))
+            .accessibilityIdentifier("main-correlation")
+        }
+    }
+
+    // MARK: - v0.12 reference track
+
+    private var referenceSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("레퍼런스 트랙 (LUFS-매칭 A/B)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.9))
+                Spacer()
+                Button("파일 선택…") { app.chooseReferenceFile() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("main-reference-choose")
+                if app.referenceFileName != nil {
+                    Button("해제") { app.clearReference() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("main-reference-clear")
+                }
+            }
+            if let name = app.referenceFileName {
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform.badge.plus")
+                        .foregroundColor(Color(red: 0.45, green: 0.92, blue: 0.62))
+                    Text(name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.white)
+                    Text(app.referenceDetailText ?? "")
+                        .font(.system(size: 11))
+                        .foregroundColor(.white.opacity(0.6))
+                        .lineLimit(2)
+                }
+                .accessibilityIdentifier("main-reference-loaded")
+                if !app.referenceBandDeltas.isEmpty {
+                    ReferenceDeltaBars(deltas: app.referenceBandDeltas)
+                        .frame(height: 46)
+                        .accessibilityIdentifier("main-reference-deltas")
+                }
+                Text(app.referenceLiveSummary ?? "재생이 감지되면 현재 믹스와의 LUFS·대역 차이를 실시간으로 표시합니다.")
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.75))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("main-reference-summary")
+            } else if app.referenceLoading {
+                Text("레퍼런스 분석 중…")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.white.opacity(0.6))
+                    .accessibilityIdentifier("main-reference-loading")
+            } else {
+                Text("레퍼런스 WAV·AIFF·MP3·M4A 파일을 여기로 끌어다 놓거나 [파일 선택]을 누르세요. 메인 창에서 지정한 레퍼런스는 MCP analyze_range·compare_ranges의 기본 레퍼런스로도 쓰입니다.")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.white.opacity(0.6))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("main-reference-hint")
+            }
+            if let err = app.referenceError {
+                Text(err)
+                    .font(.system(size: 11))
+                    .foregroundColor(Color(red: 1.0, green: 0.55, blue: 0.55))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("main-reference-error")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(isReferenceTargeted ? Color(red: 0.45, green: 0.92, blue: 0.62).opacity(0.14) : Color.white.opacity(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(isReferenceTargeted ? Color(red: 0.45, green: 0.92, blue: 0.62) : Color.white.opacity(0.08), lineWidth: 1))
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let url = urls.first else { return false }
+            app.loadReference(url: url)
+            return true
+        } isTargeted: { targeted in
+            isReferenceTargeted = targeted
+        }
+        .accessibilityIdentifier("main-reference-section")
+    }
+
+    // MARK: - v0.12 MCP client setup
+
+    private var mcpClientSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("MCP 클라이언트 설정 (1클릭)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.9))
+                Spacer()
+                Button("진단 실행") { app.runMCPDoctor() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("main-mcp-doctor")
+                Button("새로고침") { app.refreshMCPClients() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("main-mcp-refresh")
+            }
+            ForEach(app.mcpClients, id: \.id) { client in
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(client.configured ? Color(red: 0.45, green: 0.92, blue: 0.62) : (client.installed ? Color(red: 1.0, green: 0.78, blue: 0.35) : Color.white.opacity(0.3)))
+                        .frame(width: 7, height: 7)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(client.name)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.92))
+                        Text("\(client.configured ? "설정됨" : (client.installed ? "설치됨 · 미설정" : "미설치")) · \(client.configDisplayPath)")
+                            .font(.system(size: 10))
+                            .foregroundColor(.white.opacity(0.55))
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button("복사") { app.copyMCPClientSnippet(client.id) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("main-mcp-copy-\(client.id)")
+                    Button("자동 설정") { app.applyMCPClient(client.id) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color(red: 0.35, green: 0.68, blue: 1.0))
+                        .controlSize(.small)
+                        .accessibilityIdentifier("main-mcp-apply-\(client.id)")
+                }
+                .accessibilityIdentifier("main-mcp-client-\(client.id)")
+            }
+            if let notice = app.mcpSetupNotice {
+                Text(notice)
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(0.7))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("main-mcp-notice")
+            }
+            if let doctor = app.mcpDoctorText {
+                Text(doctor)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.65))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.3)))
+                    .accessibilityIdentifier("main-mcp-doctor-text")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.05)))
+        .accessibilityIdentifier("main-mcp-section")
     }
 
     private func statCard(_ title: String, value: String, detail: String, color: Color? = nil, id: String) -> some View {
@@ -215,6 +407,137 @@ struct MainWindowView: View {
         case .capturing: return "checkmark.shield.fill"
         case .waitingPermission, .error: return "exclamationmark.shield.fill"
         default: return "shield"
+        }
+    }
+}
+
+// MARK: - v0.12 live meter components
+
+struct MiniSpectrumView: View {
+    let shares: [Double]
+    private let labels = ["sub", "bass", "lmid", "mid", "hmid", "pres", "bril", "air"]
+
+    var body: some View {
+        let maxShare = max(10.0, shares.max() ?? 0.0)
+        HStack(alignment: .bottom, spacing: 6) {
+            ForEach(0..<8, id: \.self) { i in
+                let v = i < shares.count ? shares[i] : 0.0
+                let frac = CGFloat(min(1.0, max(0.0, v / maxShare)))
+                VStack(spacing: 2) {
+                    Text(shares.count > i ? String(format: "%.0f", v) : "")
+                        .font(.system(size: 8))
+                        .foregroundColor(.white.opacity(0.45))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(LinearGradient(colors: [Color(red: 0.45, green: 0.92, blue: 0.62), Color(red: 0.35, green: 0.62, blue: 1.0)], startPoint: .top, endPoint: .bottom))
+                        .frame(height: max(2.0, frac * 44.0))
+                    Text(labels[i])
+                        .font(.system(size: 8.5))
+                        .foregroundColor(.white.opacity(0.55))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                }
+                .frame(maxWidth: .infinity, alignment: .bottom)
+            }
+        }
+        .accessibilityIdentifier("main-spectrum-bars")
+    }
+}
+
+struct CorrelationMeterView: View {
+    let correlation: Double?
+
+    var body: some View {
+        let corr = correlation ?? 0.0
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(correlation == nil ? "—" : String(format: "%+.3f", corr))
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .foregroundColor(color(corr))
+                    .accessibilityIdentifier("main-correlation-value")
+                Spacer()
+                Text(statusText(corr))
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(0.55))
+            }
+            GeometryReader { geo in
+                let w = max(geo.size.width, 10.0)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.08)).frame(height: 8)
+                    Rectangle().fill(Color.white.opacity(0.35)).frame(width: 1, height: 14).position(x: w * 0.5, y: 7)
+                    if correlation != nil {
+                        let pos = CGFloat((corr + 1.0) / 2.0) * w
+                        Circle().fill(color(corr)).frame(width: 12, height: 12).position(x: min(max(pos, 6.0), w - 6.0), y: 7)
+                    }
+                }
+                .frame(height: 14)
+            }
+            .frame(height: 14)
+            HStack {
+                Text("−1"); Spacer(); Text("0"); Spacer(); Text("+1")
+            }
+            .font(.system(size: 8.5))
+            .foregroundColor(.white.opacity(0.4))
+        }
+        .accessibilityIdentifier("main-correlation-meter")
+    }
+
+    private func color(_ c: Double) -> Color {
+        if correlation == nil { return Color.white.opacity(0.4) }
+        if c <= 0.0 { return Color(red: 1.0, green: 0.42, blue: 0.42) }
+        if c < 0.5 { return Color(red: 1.0, green: 0.78, blue: 0.35) }
+        return Color(red: 0.45, green: 0.92, blue: 0.62)
+    }
+
+    private func statusText(_ c: Double) -> String {
+        if correlation == nil { return "신호 없음" }
+        if c <= 0.0 { return "역상 위험" }
+        if c < 0.5 { return "모노 주의" }
+        return "모노 양호"
+    }
+}
+
+struct ReferenceDeltaBars: View {
+    let deltas: [Double?]
+    private let labels = ["sub", "bass", "lmid", "mid", "hmid", "pres", "bril", "air"]
+
+    var body: some View {
+        let maxAbs = max(3.0, deltas.compactMap { $0.map { abs($0) } }.max() ?? 0.0)
+        HStack(alignment: .center, spacing: 6) {
+            ForEach(0..<8, id: \.self) { i in
+                let d = i < deltas.count ? deltas[i] : nil
+                let frac = CGFloat(min(1.0, (d.map { abs($0) } ?? 0.0) / maxAbs))
+                VStack(spacing: 1) {
+                    ZStack {
+                        Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1)
+                        VStack(spacing: 0) {
+                            if let v = d {
+                                if v >= 0 {
+                                    Spacer(minLength: 0)
+                                    RoundedRectangle(cornerRadius: 1.5).fill(Color(red: 1.0, green: 0.65, blue: 0.35)).frame(height: max(1.5, frac * 18.0))
+                                } else {
+                                    RoundedRectangle(cornerRadius: 1.5).fill(Color(red: 0.4, green: 0.65, blue: 1.0)).frame(height: max(1.5, frac * 18.0))
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                        }
+                        .frame(height: 18)
+                    }
+                    .frame(height: 18)
+                    Text(d.map { String(format: "%+.1f", $0) } ?? "—")
+                        .font(.system(size: 8))
+                        .foregroundColor(.white.opacity(0.55))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                    Text(labels[i])
+                        .font(.system(size: 8))
+                        .foregroundColor(.white.opacity(0.45))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                }
+                .frame(maxWidth: .infinity)
+            }
         }
     }
 }

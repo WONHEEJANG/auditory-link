@@ -21,6 +21,8 @@ let package = Package(
                 .linkedFramework("ImageIO"),
                 .linkedFramework("Network"),
                 .linkedFramework("AppKit"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("AudioToolbox"),
             ]
         ),
         .executableTarget(
