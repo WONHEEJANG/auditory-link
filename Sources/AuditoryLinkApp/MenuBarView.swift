@@ -178,7 +178,7 @@ struct MenuBarView: View {
                             }
                         }
                     }
-                    .frame(maxHeight: 86)
+                    .frame(height: 92)
                 }
             } else {
                 Text(app.dawContext?.summaryLine ?? "DAW 미연결 · 오디오 출력 별칭(Main Mix)만 제공")
