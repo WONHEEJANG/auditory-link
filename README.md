@@ -2,7 +2,7 @@
 
 **한 번 켜면, 기존 AI가 DAW 소리와 세션 데이터를 받는다.** macOS 메뉴 막대 앱이 DAW에서 재생 중인 출력 소리를 최근 30초간 메모리에만 보관해 측정값·**믹스 진단**·스펙트로그램·(매회 승인된) 원음을 로컬 MCP로 전달하고, v0.4부터는 **REAPER·Ableton Live·Logic Pro·Pro Tools(PTSL) 프로젝트의 세션 전체 데이터**(템포·박자표·플레이헤드·선택·루프·마커/로케이터·마스터 버스·전체 트랙·라우팅·플러그인 체인/파라미터·센드·클립·MIDI 노트·오토메이션)를 에이전트에게 읽기 전용으로 제공합니다.
 
-> 상태: **v0.10** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.10 변경점은 아래 [v0.10 변경점](#v010-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §17, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md). 최신 릴리스: [v0.10.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.10.0) · [v0.9.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.9.0) · [v0.8.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.8.0) · [v0.7.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.7.0) · [v0.6.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.6.0) · [v0.5.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.5.0).
+> 상태: **v0.10** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.10 변경점은 아래 [v0.10 변경점](#v010-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §17, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md). 최신 릴리스: [v0.9.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.9.0) · [v0.8.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.8.0) · [v0.7.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.7.0) · [v0.6.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.6.0) · [v0.5.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.5.0). (v0.10.0 릴리스는 맥북 실기 검증 후 배포 예정.)
 > 원 PRD: `Auditory Link PRD v1.0` → 변경점은 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md).
 
 ## v0.10 변경점 (2026-12-21)

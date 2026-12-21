@@ -7,3 +7,6 @@
 - 테스트: `MixAnalyzerTests` v0.10 3개, `DAWMarkerSegmentCrossValidationV010Tests` 2개, `ServerTests`·`MCPIntegrationTests` 확장, `scripts/ci_driver.py` E2E. 버전 기대값 0.10.
 - 문서: README v0.10, PRD §17, AGENTS, DONE/PROGRESS.
 - 다음: CI 1차 확인(컴파일 오류 수정) → PR 머지 → 맥북 CRD 실기 검증 → Release v0.10.0.
+- 21:11 맥북 CRD 연결 직후 데스크톱 확인(터미널 `~/Documents/auditory-link`) → 유휴로 21:17경 잠금 화면. vault `macbook.local`로 `browser_fill_secret` 3회 시도(전체 QWERTY·Shift 레이어) 모두 "keys could not be matched with certainty" → 중단.
+- 21:24 PR #7 CI success(178/178·E2E OK·p95 9.88 ms) → PR 머지 `d24f49f` → main CI 50798667365 success(178/178·E2E OK·p95 5.99 ms·아티팩트 1,811,591 B).
+- 21:30 VERIFICATION §11(CI·실기 보류 기록)·README 릴리스 링크 정정·DONE/PROGRESS 갱신, evidence `live_v010.py`·`release-notes-v0.10.0.md`·`summary-5차.md` 작성. 실기 검증·v0.10.0 태그/Release는 사용자 잠금 해제 후로 보류.
