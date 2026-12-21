@@ -17,3 +17,16 @@
 - 00:17~00:32 5차에서 보류된 v0.10.0 실기 검증 재개(fd8b087 worktree 빌드) → `live_v010.py`·메뉴바 마커 행 클릭 복사 실측 → VERIFICATION §11 커밋 `258950f`·태그 `v0.10.0`·Release `v0.10.0` → main 머지 `65436b9`.
 - 00:35~00:43 main `65436b9` 빌드 0.11.0 → 메인 창 대시보드·Dock·중지/재개·권한 확인/요청·창 닫기→메인 창 열기 실측 + `live_v010.py` 재실측 → VERIFICATION §12·README 갱신 → 태그 `v0.11.0`·Release `v0.11.0`.
 
+
+## v0.12 (2026-12-22 11차 — 레퍼런스 A/B·공진/모노 진단·라이브 대시보드)
+
+- 00:52 핸드오프 시작, 기준 `309d897`(v0.11.0), 브랜치 `v0.12/reference-spectral-dashboard` → PR #8.
+- `AudioFileLoader.swift`(AVFoundation: WAV/AIFF/MP3/M4A/AAC/CAF/FLAC → 48 kHz 스테레오, 구간 선택 최대 30초, `AVAudioConverter` 리샘플, 모노 L=R 복제, `AudioReferenceError` 코드) · `ReferenceSelection`(reference.json 0600).
+- `MixAnalyzer.swift`: `spectrum.third_octave_bands`(30)·`bandStereoMS`/`bandStereoShare`/`thirdOctaveStereoMS`, `buildSpectralIssues`(boxiness·harshness·sibilance·resonance·sub_bass_phase_cancellation), `subBassCorrelation`(80 Hz LPF 2차), `buildMonoCompatibility`(rating good/caution/poor/unknown, band_losses), `flagHints`/`spectralAndMonoHints`/`topLevelDiagnosticHints`, `referenceBandComparison`/`referenceComparison`/`referenceConvergence`, `quickMeter`.
+- `AuditoryLinkServer.swift`: 기본 레퍼런스(`setDefaultReference`·`clearDefaultReference`·`/v1/reference`), `handleAnalyze`/`handleCompare` reference 인자 파싱·로드·비교·오류 매핑, capabilities `reference` 블록·새 metrics.
+- `MCPEngine.swift`: 0.12.0, analyze/compare 스키마 3인자, 인자 포워딩, description/instructions. `SessionEngine`: `recentAnalysis`·`recentMiniMeter`. `MCPClientSetup.swift`: Claude Desktop·Cursor·Codex 감지·적용(.bak·idempotent)·스니펫.
+- `AppState.swift`/`MainWindowView.swift`: 실시간 8밴드 스펙트럼·상관계수 미터·진단 한 줄, 레퍼런스 드래그&드롭/선택/해제·실시간 요약·Δ 막대, MCP 클라이언트 1클릭 설정·진단 UI, 창 780×740 ScrollView. `AuditoryLinkMenuBarApp` defaultSize 780×740.
+- 테스트: `V012Tests.swift` 26개(AudioFileLoader 4·SpectralMono 7·ReferenceComparison 3·ServerReference 3·MCPReference 3·MCPClientSetup 6), 기존 버전 기대값 0.12 갱신, `scripts/ci_driver.py` v0.12 E2E 검증 추가. 총 205개.
+- 문서: README v0.12, PRD §18, AGENTS, VERIFICATION §13, DONE/PROGRESS.
+- CI 이력: 6270151 빌드 실패(ensureDirectory 라벨·요약식 타입체크 타임아웃) → f2d7f55 테스트 타깃 컴파일 실패(문자열 보간 이스케이프) → 92fe2cb 24/26 통과(백색잡음 문구 1·역상 서브베이스 스테레오 유의성 1) → d165584 스테레오 에너지 기준 유의성으로 수정.
+- 맥북 실기 검증: 01:15 CRD(원희-MACBOOK) 연결 직후 잠금 해제 데스크톱 확인 → 01:22 유휴 잠금(`Touch ID 또는 암호 입력`). vault `macbook.local` CRD 캔버스 키 매칭 불가로 반복 시도하지 않고, 실기 스크립트(`evidence/live_v012.py`)·릴리스 노트(`evidence/release-notes-v0.12.0.md`)만 준비한 채 CRD 세션 종료. 실기 빌드·`v0.12.0` 태그·Release는 맥북 잠금 해제 후로 보류.

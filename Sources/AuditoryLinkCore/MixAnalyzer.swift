@@ -50,6 +50,10 @@ public enum MixAnalyzer {
     public static let monoBandProblemLossDb = -3.0
     public static let monoBandMinSharePct = 2.0
     public static let referenceBandNotableDeltaDb = 3.0
+    /// v0.12: an 8-band participates in the reference distance only when it holds at least this share
+    /// in the mix or the reference (leakage-only bands would add meaningless dB differences).
+    public static let referenceBandActiveSharePct = 0.5
+    public static let thirdOctaveActiveSharePct = 0.2
 
     /// 1/3-octave band centers (Hz) from 25 Hz to 20 kHz (30 bands).
     public static let thirdOctaveCenters: [Double] = [
@@ -1035,6 +1039,21 @@ public enum MixAnalyzer {
             }
             let hzLow: Any = (mb["hz_low"] ?? rb["hz_low"]) ?? NSNull()
             let hzHigh: Any = (mb["hz_high"] ?? rb["hz_high"]) ?? NSNull()
+            let mixShare = nestedNumber(mb, ["share_pct"]) ?? 0.0
+            let refShare = nestedNumber(rb, ["share_pct"]) ?? 0.0
+            let active = max(mixShare, refShare) >= referenceBandActiveSharePct
+            var relMix: Double? = nil
+            var relRef: Double? = nil
+            var delta: Double? = nil
+            if let em = eMix, let lm = lufsMix { relMix = em - lm }
+            if let er = eRef, let lr = lufsRef { relRef = er - lr }
+            if let a = relMix, let b = relRef {
+                delta = a - b
+                if active {
+                    sumSq += delta! * delta!
+                    valid += 1
+                }
+            }
             rows.append([
                 "id": id,
                 "hz_low": hzLow,
@@ -1044,8 +1063,9 @@ public enum MixAnalyzer {
                 "mix_rel_lufs_db": comparisonValue(relMix, 2),
                 "ref_rel_lufs_db": comparisonValue(relRef, 2),
                 "delta_db": comparisonValue(delta, 2),
-                "mix_share_pct": comparisonValue(nestedNumber(mb, ["share_pct"]), 2),
-                "ref_share_pct": comparisonValue(nestedNumber(rb, ["share_pct"]), 2)
+                "mix_share_pct": comparisonValue(mixShare, 2),
+                "ref_share_pct": comparisonValue(refShare, 2),
+                "active": active
             ] as [String: Any])
         }
         let rms: Double? = valid > 0 ? sqrt(sumSq / Double(valid)) : nil
@@ -1081,7 +1101,21 @@ public enum MixAnalyzer {
             }
             let hzLow: Any = (mb["hz_low"] ?? rb["hz_low"]) ?? NSNull()
             let hzHigh: Any = (mb["hz_high"] ?? rb["hz_high"]) ?? NSNull()
+            let mixShare = nestedNumber(mb, ["share_pct"]) ?? 0.0
             let refShare = nestedNumber(rb, ["share_pct"]) ?? 0.0
+            let active = max(mixShare, refShare) >= thirdOctaveActiveSharePct
+            var relMix: Double? = nil
+            var relRef: Double? = nil
+            var delta: Double? = nil
+            if let em = eMix, let lm = lufsMix { relMix = em - lm }
+            if let er = eRef, let lr = lufsRef { relRef = er - lr }
+            if let a = relMix, let b = relRef {
+                delta = a - b
+                if active {
+                    sumSq += delta! * delta!
+                    valid += 1
+                }
+            }
             var row: [String: Any] = [
                 "center_hz": center,
                 "hz_low": hzLow,
@@ -1091,9 +1125,11 @@ public enum MixAnalyzer {
                 "mix_rel_lufs_db": comparisonValue(relMix, 2),
                 "ref_rel_lufs_db": comparisonValue(relRef, 2),
                 "delta_db": comparisonValue(delta, 2),
-                "ref_share_pct": alRound(refShare, 2)
+                "mix_share_pct": alRound(mixShare, 2),
+                "ref_share_pct": alRound(refShare, 2),
+                "active": active
             ]
-            if let d = delta, refShare >= 0.2 {
+            if let d = delta, refShare >= thirdOctaveActiveSharePct {
                 row["abs_delta_db"] = alRound(abs(d), 2)
                 withDelta.append((abs(d), row))
             }
@@ -1204,9 +1240,9 @@ public enum MixAnalyzer {
                 "input": "analyze_range 결과(mix)·로컬 레퍼런스 파일(48 kHz 스테레오 변환 후 같은 MixAnalyzer로 분석)으로 계산한 파생 지표. 원음은 반환하지 않습니다.",
                 "loudness_matching": "두 구간을 레퍼런스 integrated_lufs에 맞춘 것으로 보고 밴드별 상대 레벨 차이를 계산",
                 "bands_8": "8밴드 energy_dbfs − integrated_lufs 차이(dB)",
-                "third_octave": "1/3옥타브 30밴드(25 Hz–20 kHz) 별 같은 LUFS-매칭 delta_db, ref_share_pct ≥ 0.2 % 밴드 중 |delta| 상위 5개를 largest_deltas로",
+                "third_octave": "1/3옥타브 30밴드(25 Hz–20 kHz) 별 같은 LUFS-매칭 delta_db. ref_share_pct ≥ 0.2 % 밴드 중 |delta| 상위 5개를 largest_deltas로",
                 "flags": "mix_bands_above/below_reference = 8밴드 |delta_db| ≥ 3 dB 밴드 존재; crest_lower_than_reference = Δcrest ≤ −2 dB; phase_correlation_lower_than_reference = Δcorr ≤ −0.15; mono_loss_worse_than_reference = Δmono_sum_loss ≤ −1 dB",
-                "bands_8_distance_rms_db": "8밴드 LUFS-매칭 delta의 RMS(dB) — 작을수록 레퍼런스와 톤 밸런스가 가까움"
+                "bands_8_distance_rms_db": "mix 또는 ref share ≥ 0.5 %인 활성 8밴드의 LUFS-매칭 delta RMS(dB) — 작을수록 레퍼런스와 톤 밸런스가 가까움(누설만 있는 밴드 제외)"
             ] as [String: Any],
             "definitions": [
                 "delta_db": "(mix 밴드 레벨 − mix LUFS) − (ref 밴드 레벨 − ref LUFS). 양수 = 레퍼런스보다 해당 대역이 두드러짐",
@@ -1238,13 +1274,16 @@ public enum MixAnalyzer {
             let rb = cmpB.rows[i]
             guard let da = anyDouble(ra["delta_db"]), let db = anyDouble(rb["delta_db"]) else { continue }
             let id = (ra["id"] as? String) ?? (rb["id"] as? String) ?? "band\(i)"
+            let active = ((ra["active"] as? Bool) ?? false) || ((rb["active"] as? Bool) ?? false)
             bandDistances[id] = [
                 "delta_a_db": alRound(da, 2),
                 "delta_b_db": alRound(db, 2),
                 "abs_delta_a_db": alRound(abs(da), 2),
                 "abs_delta_b_db": alRound(abs(db), 2),
-                "delta_change_db": alRound(abs(db) - abs(da), 2)
+                "delta_change_db": alRound(abs(db) - abs(da), 2),
+                "active": active
             ] as [String: Any]
+            guard active else { continue }
             if abs(db) < abs(da) - 0.01 { improved.append(id) }
             else if abs(db) > abs(da) + 0.01 { regressed.append(id) }
             else { unchanged.append(id) }
@@ -1284,7 +1323,7 @@ public enum MixAnalyzer {
             "distance_third_octave_b_db": comparisonValue(thB.distanceRmsDb, 2),
             "summary": summary,
             "definition": [
-                "distance_db": "8밴드 LUFS-매칭 delta_db의 RMS(dB) — 작을수록 레퍼런스 톤 밸런스에 가까움",
+                "distance_db": "mix 또는 ref share ≥ 0.5 %인 활성 8밴드 LUFS-매칭 delta_db의 RMS(dB) — 작을수록 레퍼런스 톤 밸런스에 가까움",
                 "delta_distance_db": "distance_b − distance_a (음수 = B가 A보다 레퍼런스에 가까워짐)",
                 "converged": "B의 거리가 0이거나 A보다 작으면 true"
             ] as [String: Any]
