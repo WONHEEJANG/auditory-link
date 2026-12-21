@@ -369,3 +369,28 @@ v0.8 계약(툴 10개·오류 코드·원음 승인·쿨다운·수신처 fail-c
 - `ServerTests`: capabilities `analysis.target_genres`/`target_profiles`/metrics, `POST /v1/analyze` `target_genre` 200 + `target_comparison`·summary, 미지원 장르·비문자열 400 `BAD_REQUEST`.
 - `MCPIntegrationTests`: `analyze_range` inputSchema `target_genre`, 호출 시 `target_comparison`·`target(pop):` summary, 미지원 장르 `BAD_REQUEST`.
 - 헤드리스 E2E `ci_driver.py`: capabilities(7 장르·프로파일), `analyze_range` `target_genre:"R&B"` → `genre rnb`·`mid_share_pct_above_target`·`mid +… above rnb target`·summary `target(rnb):`, 미지원 장르 `BAD_REQUEST`, `target_genre` 없는 호출엔 `target_comparison` 없음.
+
+## 17. v0.10 구현 변경점 (2026-12-21 · 10차 사이클 — `compare_ranges` 수렴 판정·`actionable_hints`·메뉴바 마커 구간 복사)
+
+v0.9 계약(툴 10개·오류 코드·원음 승인·쿨다운·수신처 fail-closed·0600)은 그대로 두고, `compare_ranges`에 장르 타깃 수렴 판정(`target_convergence`)을, `analyze_range`의 `target_comparison`에 측정 수치 기반 점검 힌트(`actionable_hints`)를, 메뉴바 마커 목록에 행 클릭 복사를 추가했다. 프로토콜 `0.10`, MCP `0.10.0`, 앱 `0.10.0`.
+
+### 17.1 `compare_ranges` + `target_genre` — `target_convergence` (`MixAnalyzer.swift`, `AuditoryLinkServer.swift`, `MCPEngine.swift`)
+- 요청 계약: `compare_ranges` MCP 입력에 선택 `target_genre: string`, HTTP `POST /v1/compare` body에 선택 `target_genre`. 문자열이 아니거나 비어 있으면 `BAD_REQUEST`, 미지원 장르면 `BAD_REQUEST` + `details.supported_genres`. 생략 시 응답은 v0.9와 동일(`target_convergence` 없음).
+- 거리 정의: 목표 지표 8종(`low_share_pct`, `low_mid_share_pct`, `mid_share_pct`, `high_share_pct`, `air_share_pct`, `tilt_db`, `integrated_lufs`, `crest_factor_db`) 각각에 대해 범위 안이면 0, 밖이면 `(이탈량) ÷ (목표 범위 폭)`을 더한 무차원 합. 측정 불가(null) 지표는 제외.
+- 응답: `target_convergence{genre, display_name, distance_a, distance_b, delta_distance(distance_b − distance_a, 음수=가까워짐), converged, a_within_target, b_within_target, measured_metric_count, improved_metrics[], regressed_metrics[], unchanged_metrics[], metric_distances{metric{distance_a,distance_b,delta_distance}}, summary, definition}`. `converged` = 측정 지표가 있고 B가 목표 범위 안(`distance_b == 0`)이거나 B의 거리가 A보다 작으면 `true`. `improved_metrics`/`regressed_metrics`는 지표별 거리 감소/증가로 결정론적으로 분류. `summary` 끝에 `· target(rnb) convergence: distance … → … (Δ …) — B closer/farther/unchanged to target · improved N [...] · regressed N [...] · B within target: yes/no (A: …) · converged: true/false`.
+- `get_capabilities.comparison`에 `target_genre_arg: "target_genre"`, `target_genres[7]`, `target_convergence_fields[]`, `target_convergence_note`, `metrics`에 `target_convergence` 추가. `compare()` method에 `target_convergence` 정의 추가.
+
+### 17.2 `analyze_range` `target_comparison.actionable_hints` (`MixAnalyzer.swift`)
+- 편차(`deviations[]`)마다 측정값·목표 범위·이탈량 pp/dB/LU를 인용한 점검 힌트 문자열을 생성한다(low/low_mid/mid/high/air는 8밴드 세부 share와 해당 Hz 대역, tilt는 low vs high+air, LUFS는 마스터/버스 게인·리미터 출력, crest는 다이내믹 처리·트랜지언트 레벨).
+- 플래그 경고(`clipping_detected`, `low_headroom`, `negative_phase_correlation`/`low_phase_correlation`, `dc_offset`, `stereo_imbalance`, `silent_range`)도 측정 수치와 임계값을 함께 인용한 힌트를 추가한다. 모든 힌트는 원인을 단정하지 않으며, 마지막 항목은 변경 후 `analyze_range(target_genre:)` 또는 `compare_ranges(target_genre:)` 재측정 안내다. 편차·경고가 없으면 \"모든 지표가 목표 범위 안\" 힌트 1개.
+- `target_comparison.definitions.actionable_hints`에 성격 명시. `get_capabilities.analysis.metrics`에 `actionable_hints` 추가. `target_genre` 없는 호출은 불변.
+
+### 17.3 메뉴바 마커 행 클릭 복사 (`DAWModels.swift`, `AppState.swift`, `MenuBarView.swift`)
+- `DAWMarkerSegmentFormatter`(AuditoryLinkCore): `copyText(markers:index:)` → `마커명 (시작~다음마커박 · 시작~다음마커초)` 형식(예: `Verse1 (16~48박 · 12.6~37.9초)`). 마커에 자체 `endBeats/endSeconds`(region)가 있으면 그것을, 없으면 다음 마커 위치를 끝으로 쓴다. 마지막 마커는 종료 없이 `Outro (176박 · 138.9초)`. 공백 이름은 `Marker`로 대체.
+- `AppState.copyMarkerSegment(at:)`가 클립보드 복사 후 `markerCopiedIndex`·`markerCopiedText`를 1.8초 동안 표시. `MenuBarView` 마커 목록은 각 행이 Button(`daw-marker-row-<i>`)이고 클릭 시 행에 `복사됨`+하단 피드백 줄(`daw-marker-copied`)이 뜬다.
+
+### 17.4 검증 기준 (테스트로 고정)
+- `MixAnalyzerTests` v0.10 3개: `targetConvergence` 개선/악화/동일/양측 범위 안 판정과 `metric_distances`, `compare(a:b:targetGenre:)` 250 Hz 음량 −6.02 dB(위→범위 안)에서 `improved_metrics:["integrated_lufs"]`·`converged:true`와 별칭·미지원 장르 무시, `analyze(targetGenre:)`의 `actionable_hints`(중역 초과·저역 부족·tilt·LUFS·crest·low_headroom/clipping·stereo_imbalance·DC·silent_range·후속 compare_ranges 안내).
+- `DAWMarkerSegmentCrossValidationV010Tests` 2개: 템포 120→60→90 BPM(beat 0/8/16) + 박자표 4/4→3/4→6/8→5/4(beat 0/8/16/24)에서 마커 5개(tick 0/5760/15360/23040/38400)의 박/초를 독립 조각별 적분과 교차 검증(`0, 3, 12, 52/3, 28 s`), 박자표 변화 `time_seconds`·`marker_sections`·JSON·복사 텍스트 확인 / 포맷터의 region end·초 없음·박만 있음·공백 이름·범위 밖 인덱스.
+- `ServerTests`·`MCPIntegrationTests`: capabilities `comparison` target 필드·`actionable_hints`, `POST /v1/compare` `target_genre` 200 + `target_convergence`·미지원 장르/비문자열 400, MCP `compare_ranges` inputSchema `target_genre`·호출·미지원 장르, `analyze_range` hints.
+- 헤드리스 E2E `ci_driver.py`: capabilities comparison target 필드·actionable_hints metric, analyze `target_comparison.actionable_hints` 검증, compare `target_genre:"R&B"` 동일 구간(거리 동일·delta 0·converged false·improved/regressed [])·summary, 미지원 장르 `BAD_REQUEST`, `target_genre` 생략 시 `target_convergence` 없음.

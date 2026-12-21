@@ -202,6 +202,63 @@ public struct DAWMarker: Equatable {
     }
 }
 
+/// v0.10: formats a marker's timeline segment (this marker → next marker, or its own region end)
+/// as a compact line the user can paste into a chat, e.g. `"Verse1 (16~48박 · 12.6~37.9초)"`.
+public enum DAWMarkerSegmentFormatter {
+    private static func beatText(_ value: Double) -> String {
+        let rounded = (value * 100.0).rounded() / 100.0
+        if abs(rounded - rounded.rounded()) < 0.0001 {
+            return String(format: "%.0f", rounded)
+        }
+        return String(format: "%.2f", rounded)
+    }
+
+    private static func secondText(_ value: Double) -> String {
+        return String(format: "%.1f", value)
+    }
+
+    /// End of marker `index` on the timeline: explicit region end when present, else the next marker's position.
+    public static func segmentEnd(markers: [DAWMarker], index: Int) -> (endBeats: Double?, endSeconds: Double?) {
+        guard index >= 0, index < markers.count else { return (nil, nil) }
+        let marker = markers[index]
+        let next = index + 1 < markers.count ? markers[index + 1] : nil
+        return (marker.endBeats ?? next?.positionBeats, marker.endSeconds ?? next?.positionSeconds)
+    }
+
+    /// `"Verse1 (16~48박 · 12.6~37.9초)"` — end comes from the next marker (or the marker's own region end).
+    public static func copyText(marker: DAWMarker, endBeats: Double? = nil, endSeconds: Double? = nil) -> String {
+        let trimmed = marker.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = trimmed.isEmpty ? "Marker" : trimmed
+        let effectiveEndBeats = endBeats ?? marker.endBeats
+        let effectiveEndSeconds = endSeconds ?? marker.endSeconds
+        var beatsPart: String? = nil
+        if let startB = marker.positionBeats, let endB = effectiveEndBeats {
+            beatsPart = "\(beatText(startB))~\(beatText(endB))박"
+        } else if let startB = marker.positionBeats {
+            beatsPart = "\(beatText(startB))박"
+        }
+        var secondsPart: String? = nil
+        if let startS = marker.positionSeconds, let endS = effectiveEndSeconds {
+            secondsPart = "\(secondText(startS))~\(secondText(endS))초"
+        } else if let startS = marker.positionSeconds {
+            secondsPart = "\(secondText(startS))초"
+        }
+        let parts = [beatsPart, secondsPart].compactMap { $0 }
+        if parts.isEmpty { return name }
+        return "\(name) (\(parts.joined(separator: " · ")))"
+    }
+
+    public static func copyText(markers: [DAWMarker], index: Int) -> String? {
+        guard index >= 0, index < markers.count else { return nil }
+        let end = segmentEnd(markers: markers, index: index)
+        return copyText(marker: markers[index], endBeats: end.endBeats, endSeconds: end.endSeconds)
+    }
+
+    public static func copyTexts(markers: [DAWMarker]) -> [String] {
+        return markers.indices.compactMap { copyText(markers: markers, index: $0) }
+    }
+}
+
 // MARK: - v0.9: Logic structure enrichments (time-signature changes, track note activity)
 
 /// A time-signature change parsed from a Logic `ProjectData` qSvE role-1 sequence.

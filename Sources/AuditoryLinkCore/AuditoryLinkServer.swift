@@ -359,7 +359,7 @@ public final class AuditoryLinkServer {
                 "tool": "analyze_range",
                 "requires_approval": false,
                 "requires_range": true,
-                "metrics": ["levels", "dynamics", "stereo", "loudness", "spectrum", "tone_balance", "target_comparison", "flags"],
+                "metrics": ["levels", "dynamics", "stereo", "loudness", "spectrum", "tone_balance", "target_comparison", "actionable_hints", "flags"],
                 "loudness_standard": "ITU-R BS.1770-4",
                 "fft_size": MixAnalyzer.fftSize,
                 "bands": MixAnalyzer.bands.map { ["id": $0.id, "hz_low": $0.hzLow, "hz_high": $0.hzHigh] as [String: Any] },
@@ -373,8 +373,12 @@ public final class AuditoryLinkServer {
                 "tool": "compare_ranges",
                 "requires_approval": false,
                 "requires_ranges": ["range_id_a", "range_id_b"],
-                "metrics": ["loudness", "levels", "stereo", "spectrum", "tone_balance", "comparison_flags", "loudness_guard", "flags"],
-                "delta": "b - a (candidate minus reference)"
+                "metrics": ["loudness", "levels", "stereo", "spectrum", "tone_balance", "comparison_flags", "loudness_guard", "target_convergence", "flags"],
+                "delta": "b - a (candidate minus reference)",
+                "target_genre_arg": "target_genre",
+                "target_genres": MixAnalyzer.targetProfileIds,
+                "target_convergence_fields": ["genre", "display_name", "distance_a", "distance_b", "delta_distance", "converged", "improved_metrics", "regressed_metrics", "unchanged_metrics", "metric_distances", "summary"],
+                "target_convergence_note": "선택 인자 target_genre를 주면 장르 타깃 대비 A/B 거리(목표 지표별 범위 이탈량 ÷ 목표 범위 폭의 합, 무차원·작을수록 가까움)로 A→B 수렴 여부를 판정합니다. delta_distance = distance_b − distance_a (음수 = 가까워짐)."
             ] as [String: Any],
             "session_adapter": dawManager.capabilitiesJSON(),
             "client": [
@@ -844,6 +848,16 @@ public final class AuditoryLinkServer {
         guard let rangeB = body["range_id_b"] as? String, !rangeB.isEmpty else {
             throw ALError(.badRequest, "range_id_b가 필요합니다. 먼저 measure_range로 구간 B(비교 대상)를 만드세요.")
         }
+        var targetProfile: MixAnalyzer.GenreTargetProfile? = nil
+        if let rawGenre = body["target_genre"], !(rawGenre is NSNull) {
+            guard let genre = rawGenre as? String, !genre.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ALError(.badRequest, "target_genre는 비어 있지 않은 문자열이어야 합니다.", details: ["supported_genres": MixAnalyzer.targetProfileIds])
+            }
+            guard let profile = MixAnalyzer.resolveTargetProfile(genre) else {
+                throw ALError(.badRequest, "지원하지 않는 target_genre입니다: \(genre)", details: ["target_genre": genre, "supported_genres": MixAnalyzer.targetProfileIds])
+            }
+            targetProfile = profile
+        }
         let recA: RangeRecord
         let recB: RangeRecord
         do {
@@ -861,7 +875,7 @@ public final class AuditoryLinkServer {
         }
         let analysisA = MixAnalyzer.analyze(left: dataA.left, right: dataA.right, sampleRate: ALSampleRate, durationMs: recA.durationMs)
         let analysisB = MixAnalyzer.analyze(left: dataB.left, right: dataB.right, sampleRate: ALSampleRate, durationMs: recB.durationMs)
-        let comparison = MixAnalyzer.compare(a: analysisA, b: analysisB)
+        let comparison = MixAnalyzer.compare(a: analysisA, b: analysisB, targetGenre: targetProfile?.id)
         audit.log(event: "request", tool: "compare_ranges", recipient: recipient, requestId: requestId, durationMs: recA.durationMs, result: "ok")
         var obj: [String: Any] = [
             "version": ALVersion,
@@ -880,7 +894,7 @@ public final class AuditoryLinkServer {
                 "pass_id": recB.passId,
                 "snapshot_id": recB.snapshotId
             ] as [String: Any],
-            "note": "A=기준(reference), B=비교 대상(candidate). 모든 delta는 B − A입니다. 파생 측정이라 원음 승인이 필요 없습니다."
+            "note": "A=기준(reference), B=비교 대상(candidate). 모든 delta는 B − A입니다. 파생 측정이라 원음 승인이 필요 없습니다. body에 선택 target_genre를 주면 target_convergence{genre, distance_a, distance_b, delta_distance, converged, improved_metrics, regressed_metrics, summary}가 추가됩니다."
         ]
         for (key, value) in comparison { obj[key] = value }
         return obj
