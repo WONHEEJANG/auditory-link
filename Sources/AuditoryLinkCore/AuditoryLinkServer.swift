@@ -359,7 +359,7 @@ public final class AuditoryLinkServer {
                 "tool": "analyze_range",
                 "requires_approval": false,
                 "requires_range": true,
-                "metrics": ["levels", "dynamics", "stereo", "loudness", "spectrum", "flags"],
+                "metrics": ["levels", "dynamics", "stereo", "loudness", "spectrum", "tone_balance", "flags"],
                 "loudness_standard": "ITU-R BS.1770-4",
                 "fft_size": MixAnalyzer.fftSize,
                 "bands": MixAnalyzer.bands.map { ["id": $0.id, "hz_low": $0.hzLow, "hz_high": $0.hzHigh] as [String: Any] }
@@ -369,7 +369,7 @@ public final class AuditoryLinkServer {
                 "tool": "compare_ranges",
                 "requires_approval": false,
                 "requires_ranges": ["range_id_a", "range_id_b"],
-                "metrics": ["loudness", "levels", "stereo", "spectrum", "flags"],
+                "metrics": ["loudness", "levels", "stereo", "spectrum", "tone_balance", "comparison_flags", "loudness_guard", "flags"],
                 "delta": "b - a (candidate minus reference)"
             ] as [String: Any],
             "session_adapter": dawManager.capabilitiesJSON(),

@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 #if canImport(AppKit)
 import AppKit
 #endif
@@ -442,24 +443,233 @@ public enum LogicMediaScanner {
 
 // MARK: - v0.7: Logic ProjectData (binary) best-effort context
 
+/// v0.8: a Logic timeline marker event (qSvE sequence classId 0x16, 48-byte marker event 0x12).
+/// `tick` is measured from the project start in 960 ticks per quarter note; `link` matches the
+/// `qSxT` text record header offset 0x0A that carries the marker name (RTF).
+public struct LogicProjectDataMarker: Equatable {
+    public var tick: Int
+    public var link: Int
+    public var name: String?
+
+    public init(tick: Int, link: Int, name: String? = nil) {
+        self.tick = tick
+        self.link = link
+        self.name = name
+    }
+}
+
+/// v0.8: a Logic tempo event (qSvE sequence classId 3, 32-byte event 0x60).
+public struct LogicProjectDataTempoChange: Equatable {
+    public var tick: Int
+    public var bpm: Double
+
+    public init(tick: Int, bpm: Double) {
+        self.tick = tick
+        self.bpm = bpm
+    }
+}
+
 /// Best-effort, read-only summary extracted from `Alternatives/<nnn>/ProjectData`.
 /// The file is a 24-byte header followed by a flat run of records. Each record has a 36-byte
 /// header (4-byte tag stored reversed at 0, classId u16 at +6, payloadSize u32 at +0x1C) followed
-/// by its payload. Only track names (qeSM sequences, classId 0x17) and mixer channel-strip
-/// names (AuCO) are read; everything else is skipped without touching the project.
+/// by its payload. Only track names (qeSM sequences, classId 0x17), mixer channel-strip
+/// names (AuCO), timeline markers (qSvE classId 0x16 + qSxT names) and tempo events (qSvE
+/// classId 3) are read; everything else is skipped without touching the project.
 public struct LogicProjectDataSummary: Equatable {
     public var trackNames: [String]
     public var channelStripNames: [String]
     public var recordCount: Int
     public var noteSequenceCount: Int
     public var formatValid: Bool
+    public var markers: [LogicProjectDataMarker]
+    public var tempoChanges: [LogicProjectDataTempoChange]
+    public var markerFormatUnexpected: Bool
 
-    public init(trackNames: [String], channelStripNames: [String], recordCount: Int, noteSequenceCount: Int, formatValid: Bool) {
+    public init(trackNames: [String], channelStripNames: [String], recordCount: Int, noteSequenceCount: Int, formatValid: Bool, markers: [LogicProjectDataMarker] = [], tempoChanges: [LogicProjectDataTempoChange] = [], markerFormatUnexpected: Bool = false) {
         self.trackNames = trackNames
         self.channelStripNames = channelStripNames
         self.recordCount = recordCount
         self.noteSequenceCount = noteSequenceCount
         self.formatValid = formatValid
+        self.markers = markers
+        self.tempoChanges = tempoChanges
+        self.markerFormatUnexpected = markerFormatUnexpected
+    }
+}
+
+/// v0.8: plain-text extraction for Logic marker names stored as Cocoa RTF in `qSxT` records.
+public enum LogicRTFText {
+    private static let ignorableDestinations: Set<String> = [
+        "fonttbl", "colortbl", "expandedcolortbl", "pict", "info", "stylesheet", "listtable",
+        "listoverridetable", "revtim", "rsidtbl", "generator", "themedata", "colorschememapping",
+        "latentstyles", "datastore", "filetbl", "footnote", "annotation", "bkmkstart", "bkmkend",
+        "shppict", "nonshppict", "object", "fldinst"
+    ]
+
+    private static func hexVal(_ b: UInt8) -> Int? {
+        switch b {
+        case 0x30...0x39: return Int(b - 0x30)
+        case 0x41...0x46: return Int(b - 0x41) + 10
+        case 0x61...0x66: return Int(b - 0x61) + 10
+        default: return nil
+        }
+    }
+
+    private static func encoding(forCodePage cp: Int) -> String.Encoding {
+        if cp == 949 {
+            let cf = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.dosKorean.rawValue))
+            return String.Encoding(rawValue: cf)
+        }
+        return .utf8
+    }
+
+    /// Extracts the visible text of the first RTF body found in `payload` (nil when no RTF).
+    public static func extract(from payload: [UInt8]) -> String? {
+        let marker: [UInt8] = [0x7B, 0x5C, 0x72, 0x74, 0x66] // "{\\rtf"
+        var start = -1
+        if payload.count >= marker.count {
+            var i = 0
+            while i + marker.count <= payload.count {
+                if Array(payload[i..<(i + marker.count)]) == marker { start = i; break }
+                i += 1
+            }
+        }
+        guard start >= 0 else { return nil }
+        let bytes = Array(payload[start...])
+        var depth = 0
+        var skipDepth: Int? = nil
+        var out = ""
+        var byteRun: [UInt8] = []
+        var codePage = 0
+        var ucSkip = 1
+        var pendingSkip = 0
+
+        func flushRun() {
+            guard !byteRun.isEmpty else { return }
+            let data = Data(byteRun)
+            byteRun = []
+            if let s = String(data: data, encoding: LogicRTFText.encoding(forCodePage: codePage)) {
+                out += s
+            } else if let s = String(data: data, encoding: .utf8) {
+                out += s
+            } else {
+                out += String(decoding: data, as: UTF8.self)
+            }
+        }
+
+        var i = 0
+        while i < bytes.count {
+            let b = bytes[i]
+            if b == 0x7B { // {
+                depth += 1
+                var ignorable = false
+                let j = i + 1
+                if j < bytes.count && bytes[j] == 0x5C { // \
+                    if j + 1 < bytes.count && bytes[j + 1] == 0x2A { // \*
+                        ignorable = true
+                    } else {
+                        var k = j + 1
+                        var word = ""
+                        while k < bytes.count, (bytes[k] >= 0x41 && bytes[k] <= 0x5A) || (bytes[k] >= 0x61 && bytes[k] <= 0x7A) {
+                            word.append(Character(UnicodeScalar(bytes[k])))
+                            k += 1
+                        }
+                        if ignorableDestinations.contains(word) { ignorable = true }
+                    }
+                }
+                if skipDepth == nil && ignorable { skipDepth = depth }
+                i += 1
+                continue
+            }
+            if b == 0x7D { // }
+                flushRun()
+                if let sd = skipDepth, depth == sd { skipDepth = nil }
+                depth = max(0, depth - 1)
+                i += 1
+                continue
+            }
+            if skipDepth != nil {
+                i += 1
+                continue
+            }
+            if b == 0x5C { // backslash
+                i += 1
+                guard i < bytes.count else { break }
+                let c = bytes[i]
+                if c == 0x27 { // \'hh
+                    if i + 2 < bytes.count, let hi = hexVal(bytes[i + 1]), let lo = hexVal(bytes[i + 2]) {
+                        byteRun.append(UInt8(hi * 16 + lo))
+                        i += 3
+                    } else {
+                        i += 1
+                    }
+                    continue
+                }
+                if c == 0x5C || c == 0x7B || c == 0x7D {
+                    flushRun()
+                    out.unicodeScalars.append(UnicodeScalar(c))
+                    i += 1
+                    continue
+                }
+                if c == 0x7E { // \~
+                    flushRun()
+                    out.append("\u{00A0}")
+                    i += 1
+                    continue
+                }
+                if c == 0x2D || c == 0x5F { i += 1; continue } // \- \_
+                if c == 0x0A || c == 0x0D { flushRun(); out.append("\n"); i += 1; continue }
+                if c == 0x75 { // \uN
+                    i += 1
+                    var sign = 1
+                    if i < bytes.count && bytes[i] == 0x2D { sign = -1; i += 1 }
+                    var num = 0
+                    while i < bytes.count, bytes[i] >= 0x30 && bytes[i] <= 0x39 { num = num * 10 + Int(bytes[i] - 0x30); i += 1 }
+                    if i < bytes.count && bytes[i] == 0x20 { i += 1 }
+                    flushRun()
+                    var code = sign * num
+                    if code < 0 { code += 65536 }
+                    if code >= 0 && code <= 0x10FFFF, let scalar = UnicodeScalar(UInt32(code)) { out.unicodeScalars.append(scalar) }
+                    pendingSkip = ucSkip
+                    continue
+                }
+                if (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A) { // control word
+                    var word = ""
+                    while i < bytes.count, (bytes[i] >= 0x41 && bytes[i] <= 0x5A) || (bytes[i] >= 0x61 && bytes[i] <= 0x7A) {
+                        word.append(Character(UnicodeScalar(bytes[i])))
+                        i += 1
+                    }
+                    var sign = 1
+                    var num = 0
+                    var hasNum = false
+                    if i < bytes.count && bytes[i] == 0x2D { sign = -1; i += 1 }
+                    while i < bytes.count, bytes[i] >= 0x30 && bytes[i] <= 0x39 { num = num * 10 + Int(bytes[i] - 0x30); i += 1; hasNum = true }
+                    if i < bytes.count && bytes[i] == 0x20 { i += 1 }
+                    let param = sign * num
+                    switch word {
+                    case "ansicpg": if hasNum { codePage = param }
+                    case "uc": if hasNum { ucSkip = max(0, param) }
+                    case "par", "line": flushRun(); out.append("\n")
+                    case "tab": flushRun(); out.append("\t")
+                    default: break
+                    }
+                    continue
+                }
+                i += 1
+                continue
+            }
+            if pendingSkip > 0 { pendingSkip -= 1; i += 1; continue }
+            if b < 0x80 {
+                flushRun()
+                out.unicodeScalars.append(UnicodeScalar(b))
+            } else {
+                byteRun.append(b)
+            }
+            i += 1
+        }
+        flushRun()
+        let trimmed = out.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
 
@@ -467,13 +677,25 @@ public enum LogicProjectDataParser {
     public static let maxFileBytes = 64 * 1024 * 1024
     public static let maxNames = 64
     public static let maxNameBytes = 400
+    public static let maxMarkers = 64
+    public static let maxTempoChanges = 64
     private static let noteSequenceClassId: UInt16 = 0x17
+    private static let markerSequenceClassId: UInt16 = 0x16
+    private static let tempoSequenceClassId: UInt16 = 3
+    private static let markerEventMarker: UInt32 = 0x12
+    private static let tempoEventMarker: UInt32 = 0x60
+    private static let markerEventBytes = 48
+    private static let tempoEventBytes = 32
+    private static let sequenceTailBytes = 16
+    private static let markerOriginTicks = 38400
     /// Display-only container / placeholder sequence names that are not user tracks
     /// (Logic localises these: e.g. "Automation" → "오토 메이션", "Untitled" → "무제").
     private static let containerNameKeys: Set<String> = [
         "trackautomationrootfolder", "trackalternatives", "globalharmonies",
         "automation", "오토메이션", "オートメーション", "trash", "휴지통", "untitled", "무제"
     ]
+
+    enum SequenceParseResult { case notThisKind, ok, unexpected }
 
     static func normalizedKey(_ name: String) -> String {
         // Logic Pro 13 prefixes container sequences with markers such as "*" (e.g. "*오토 메이션").
@@ -521,16 +743,65 @@ public enum LogicProjectDataParser {
         return readableString(Array(bytes[start..<end]))
     }
 
+    /// v0.8: marker events (48 bytes, marker 0x12) inside a qSvE sequence with classId 0x16.
+    /// Position is stored with the 38,400-tick origin; link matches the qSxT name record.
+    private static func parseMarkerSequence(_ bytes: [UInt8], payloadStart: Int, payloadSize: Int, into markers: inout [LogicProjectDataMarker]) -> SequenceParseResult {
+        guard payloadSize >= 4, payloadStart + payloadSize <= bytes.count else { return .unexpected }
+        guard u32(bytes, payloadStart) == markerEventMarker else { return .notThisKind }
+        guard payloadSize >= sequenceTailBytes else { return .unexpected }
+        let body = payloadSize - sequenceTailBytes
+        guard body >= markerEventBytes, body % markerEventBytes == 0 else { return .unexpected }
+        var q = payloadStart
+        let limit = payloadStart + body
+        while q + markerEventBytes <= limit {
+            guard u32(bytes, q) == markerEventMarker else { return .unexpected }
+            let position = Int(u32(bytes, q + 4))
+            let link = Int(u32(bytes, q + 0x10))
+            if position >= markerOriginTicks && markers.count < maxMarkers {
+                markers.append(LogicProjectDataMarker(tick: position - markerOriginTicks, link: link, name: nil))
+            }
+            q += markerEventBytes
+        }
+        return .ok
+    }
+
+    /// v0.8: tempo events (32 bytes, marker 0x60) inside a qSvE sequence with classId 3.
+    private static func parseTempoSequence(_ bytes: [UInt8], payloadStart: Int, payloadSize: Int, into changes: inout [LogicProjectDataTempoChange]) {
+        guard payloadSize >= 4, payloadStart + payloadSize <= bytes.count else { return }
+        guard u32(bytes, payloadStart) == tempoEventMarker else { return }
+        guard payloadSize >= sequenceTailBytes else { return }
+        let body = payloadSize - sequenceTailBytes
+        guard body >= tempoEventBytes, body % tempoEventBytes == 0 else { return }
+        var q = payloadStart
+        let limit = payloadStart + body
+        while q + tempoEventBytes <= limit {
+            guard u32(bytes, q) == tempoEventMarker else { return }
+            let position = Int(u32(bytes, q + 4))
+            let bpm = Double(u32(bytes, q + 0x10)) / 10000.0
+            if bpm > 0 && bpm < 1000 && position >= markerOriginTicks && changes.count < maxTempoChanges {
+                changes.append(LogicProjectDataTempoChange(tick: position - markerOriginTicks, bpm: bpm))
+            }
+            q += tempoEventBytes
+        }
+        changes.sort { $0.tick < $1.tick }
+    }
+
     public static func parse(data: Data) -> LogicProjectDataSummary? {
         let bytes = [UInt8](data)
         guard bytes.count >= 0x18, bytes[0] == 0x23, bytes[1] == 0x47, bytes[2] == 0xC0, bytes[3] == 0xAB else { return nil }
         let mseqTag: [UInt8] = Array("MSeq".utf8) // on disk the 4 bytes are stored reversed ("qeSM" on disk → tag "MSeq")
         let aucoTag: [UInt8] = Array("AuCO".utf8) // on disk "OCuA" → tag "AuCO"
+        let svqTag: [UInt8] = Array("EvSq".utf8) // on disk "qSvE" → tag "EvSq"
+        let txsTag: [UInt8] = Array("TxSq".utf8) // on disk "qSxT" → tag "TxSq"
         var pos = 0x18
         var recordCount = 0
         var noteSequenceCount = 0
         var trackNames: [String] = []
         var strips: [String] = []
+        var markerEvents: [LogicProjectDataMarker] = []
+        var tempoChanges: [LogicProjectDataTempoChange] = []
+        var markerNames: [Int: String] = [:]
+        var markerFormatUnexpected = false
         var invalid = false
         while pos + 0x24 <= bytes.count {
             let tag: [UInt8] = [bytes[pos + 3], bytes[pos + 2], bytes[pos + 1], bytes[pos]]
@@ -546,12 +817,35 @@ public enum LogicProjectDataParser {
                 if strips.count < maxNames, let name = channelStripName(bytes, recordOffset: pos), !strips.contains(name) {
                     strips.append(name)
                 }
+            } else if tag == svqTag && classId == markerSequenceClassId {
+                if markerEvents.count < maxMarkers {
+                    let result = parseMarkerSequence(bytes, payloadStart: pos + 0x24, payloadSize: payloadSize, into: &markerEvents)
+                    if result == .unexpected { markerFormatUnexpected = true }
+                }
+            } else if tag == svqTag && classId == tempoSequenceClassId {
+                if tempoChanges.count < maxTempoChanges {
+                    parseTempoSequence(bytes, payloadStart: pos + 0x24, payloadSize: payloadSize, into: &tempoChanges)
+                }
+            } else if tag == txsTag {
+                let link = Int(u16(bytes, pos + 0x0A))
+                if link > 0 && markerNames[link] == nil {
+                    let start = pos + 0x24
+                    let end = start + payloadSize
+                    if end <= bytes.count, let name = LogicRTFText.extract(from: Array(bytes[start..<end])) {
+                        markerNames[link] = name
+                    }
+                }
             }
             recordCount += 1
             pos += 0x24 + payloadSize
         }
+        var markers = markerEvents
+        for i in markers.indices {
+            if let name = markerNames[markers[i].link] { markers[i].name = name }
+        }
+        markers.sort { $0.tick < $1.tick }
         let formatValid = !invalid && pos == bytes.count && recordCount > 0
-        return LogicProjectDataSummary(trackNames: trackNames, channelStripNames: strips, recordCount: recordCount, noteSequenceCount: noteSequenceCount, formatValid: formatValid)
+        return LogicProjectDataSummary(trackNames: trackNames, channelStripNames: strips, recordCount: recordCount, noteSequenceCount: noteSequenceCount, formatValid: formatValid, markers: markers, tempoChanges: tempoChanges, markerFormatUnexpected: markerFormatUnexpected)
     }
 }
 
@@ -637,7 +931,7 @@ public enum LogicProjectParser {
             }
         }
         var warnings: [String] = [
-            "Logic .logicx는 plist 메타데이터(템포·박자표·샘플레이트·트랙 수·키·Logic 버전), DisplayState의 트랙 이름, ProjectData의 트랙 이름·믹서 채널 스트립 이름, 번들 내 Media/ 파일 목록과 .mid 요약을 추출합니다. ProjectData의 플러그인·클립·MIDI 노트·오토메이션·마커는 파싱하지 않습니다."
+            "Logic .logicx는 plist 메타데이터(템포·박자표·샘플레이트·트랙 수·키·Logic 버전), DisplayState의 트랙 이름, ProjectData의 트랙 이름·믹서 채널 스트립 이름·타임라인 마커(이름·박·시간)·템포 이벤트, 번들 내 Media/ 파일 목록과 .mid 요약을 추출합니다. ProjectData의 플러그인·클립·MIDI 노트·오토메이션은 파싱하지 않습니다."
         ]
 
         // DisplayState.plist is undocumented; best-effort extraction of track names.
@@ -665,11 +959,62 @@ public enum LogicProjectParser {
                         warnings.append("MetaData.plist NumberOfTracks=\(trackCount)와 ProjectData에서 찾은 트랙 이름 수=\(names.count)가 다릅니다 — 이름 목록을 우선 사용합니다.")
                     }
                 }
+                if summary.markerFormatUnexpected {
+                    warnings.append("ProjectData 마커 시퀀스(qSvE 0x16)의 이벤트 레이아웃이 예상과 달라 일부 마커만 해석했습니다.")
+                }
             } else {
                 warnings.append("ProjectData 형식을 해석하지 못했습니다(손상되었거나 새 버전 형식).")
             }
         } else if FileManager.default.fileExists(atPath: projectDataURL.path) {
             warnings.append("ProjectData가 너무 커서(>\(LogicProjectDataParser.maxFileBytes) B) 읽지 않았습니다.")
+        }
+        // v0.8: timeline markers (qSvE classId 0x16 events + qSxT RTF names) and tempo map.
+        var logicMarkers: [DAWMarker] = []
+        var logicTempoMap: [DAWTempoPoint] = []
+        if let summary = projectSummary {
+            if !summary.tempoChanges.isEmpty {
+                let baseBpm = tempo ?? summary.tempoChanges[0].bpm
+                var points: [DAWTempoPoint] = []
+                if summary.tempoChanges[0].tick > 0, baseBpm > 0 {
+                    points.append(DAWTempoPoint(timeSeconds: 0, beat: 0, bpm: baseBpm, shape: nil))
+                }
+                var prevBeat = 0.0
+                var prevTime = 0.0
+                var prevBpm = baseBpm
+                for change in summary.tempoChanges.sorted(by: { $0.tick < $1.tick }) {
+                    let beat = Double(max(0, change.tick)) / 960.0
+                    let t = prevTime + (beat - prevBeat) * 60.0 / prevBpm
+                    points.append(DAWTempoPoint(timeSeconds: t, beat: beat, bpm: change.bpm, shape: nil))
+                    prevBeat = beat
+                    prevTime = t
+                    prevBpm = change.bpm
+                }
+                if points.count > 1 {
+                    logicTempoMap = points
+                }
+            }
+            if !summary.markers.isEmpty {
+                let beatToSeconds: (Double) -> Double? = { beats in
+                    if logicTempoMap.count > 1 {
+                        return DAWTempoMap(points: logicTempoMap).seconds(fromBeats: beats)
+                    }
+                    guard let bpm = tempo ?? summary.tempoChanges.first?.bpm, bpm > 0 else { return nil }
+                    return beats * 60.0 / bpm
+                }
+                for (i, marker) in summary.markers.enumerated() {
+                    let beats = Double(marker.tick) / 960.0
+                    logicMarkers.append(DAWMarker(
+                        id: "logic-marker-\(i + 1)",
+                        name: marker.name ?? "Marker \(i + 1)",
+                        kind: "marker",
+                        positionBeats: beats,
+                        positionSeconds: beatToSeconds(beats),
+                        endBeats: nil,
+                        endSeconds: nil,
+                        color: nil
+                    ))
+                }
+            }
         }
         let total = max(trackCount, names.count)
         var tracks: [DAWTrack] = []
@@ -718,12 +1063,13 @@ public enum LogicProjectParser {
             projectPath: bundle.path,
             projectFormat: "logicx",
             tempoBpm: tempo,
+            tempoMap: logicTempoMap,
             timeSignature: timeSignature,
             sampleRateHz: sampleRate,
             playhead: nil,
             selection: nil,
             loop: nil,
-            markers: [],
+            markers: logicMarkers,
             master: nil,
             tracks: tracks,
             transport: nil,
@@ -809,12 +1155,14 @@ public final class LogicAdapter {
                         "logic_process_running": processInfo.running,
                         "logic_process_ids": processInfo.processIdentifiers.map { Int($0) },
                         "open_logicx_paths": processInfo.openProjectPaths,
-                        "extracted": ["tempo", "time_signature", "sample_rate", "track_count", "track_names", "key_signature", "mixer_strips", "logic_version", "media_files", "bundled_midi"],
+                        "extracted": ["tempo", "time_signature", "sample_rate", "track_count", "track_names", "key_signature", "mixer_strips", "markers", "tempo_changes", "logic_version", "media_files", "bundled_midi"],
                         "media_file_count": session.mediaFiles?.count ?? 0,
                         "bundled_midi_count": session.bundledMidi?.count ?? 0,
                         "key_signature": session.keySignature ?? NSNull(),
                         "mixer_strip_count": session.mixerStrips?.count ?? 0,
-                        "not_extracted": ["ProjectData: plugins", "clips", "midi_notes", "automation", "markers", "playhead"]
+                        "marker_count": session.markers.count,
+                        "tempo_map_count": session.tempoMap.count,
+                        "not_extracted": ["ProjectData: plugins", "clips", "midi_notes", "automation", "playhead"]
                     ]
                     let probe = DAWAdapterProbe(
                         id: "logic",

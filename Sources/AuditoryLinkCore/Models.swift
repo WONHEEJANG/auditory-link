@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Protocol constants (Auditory Link v0.4)
 
-public let ALVersion = "0.7"
+public let ALVersion = "0.8"
 public let ALSampleRate = 48000
 public let ALChannels = 2
 public let ALWindowMs = 250
