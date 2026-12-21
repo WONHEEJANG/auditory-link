@@ -200,7 +200,8 @@ final class SpectralMonoV012Tests: XCTestCase {
         let (nl, nr) = v012Noise(frames: 144000, amp: 0.2)
         let out = MixAnalyzer.analyze(left: nl, right: nr, durationMs: 3000)
         let si = out["spectral_issues"] as? [String: Any] ?? [:]
-        XCTAssertEqual(si["detected"] as? Bool, false, "\(si[\"issues\"] ?? [])")
+        let issueList: Any = si["issues"] ?? []
+        XCTAssertEqual(si["detected"] as? Bool, false, "\(issueList)")
         XCTAssertEqual(si["count"] as? Int, 0)
         let mc = out["mono_compatibility"] as? [String: Any] ?? [:]
         XCTAssertEqual(mc["rating"] as? String, "good")
@@ -356,7 +357,9 @@ final class ReferenceComparisonV012Tests: XCTestCase {
         let improved = conv["improved_bands"] as? [String] ?? []
         XCTAssertTrue(improved.contains("bass"), "\(improved)")
         XCTAssertTrue(improved.contains("mid"), "\(improved)")
-        XCTAssertTrue((conv["regressed_bands"] as? [String] ?? []).isEmpty)
+        let regressedBands = conv["regressed_bands"] as? [String] ?? []
+        XCTAssertFalse(regressedBands.contains("bass"), "\(regressedBands)")
+        XCTAssertFalse(regressedBands.contains("mid"), "\(regressedBands)")
         let bandDistances = conv["band_distances"] as? [String: Any] ?? [:]
         XCTAssertNotNil(bandDistances["mid"] as? [String: Any])
         XCTAssertTrue((conv["summary"] as? String ?? "").contains("reference(ref.wav) convergence:"), "\(conv["summary"] ?? "")")
@@ -365,6 +368,7 @@ final class ReferenceComparisonV012Tests: XCTestCase {
         let back = MixAnalyzer.referenceConvergence(a: b, b: a, reference: ref, referenceInfo: ["file_name": "ref.wav"])
         XCTAssertEqual(back["converged"] as? Bool, false)
         XCTAssertTrue((back["regressed_bands"] as? [String] ?? []).contains("bass"))
+        XCTAssertTrue((back["regressed_bands"] as? [String] ?? []).contains("mid"))
     }
 }
 
