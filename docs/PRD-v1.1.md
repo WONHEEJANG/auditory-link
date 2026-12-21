@@ -429,3 +429,41 @@ v0.9 계약(툴 10개·오류 코드·원음 승인·쿨다운·수신처 fail-c
 - `MCPReferenceV012Tests` 3개: 툴 스키마 3인자(10툴 유지, serverVersion 0.12.0), MCP가 `/v1/analyze`·`/v1/compare` 본문으로 인자 전달, `SessionEngine.recentAnalysis`·`recentMiniMeter`.
 - `MCPClientSetupV012Tests` 6개: detect 3클라이언트, Claude Desktop 병합·백업·idempotent, Cursor 생성, Codex append+replace·백업, 미지원 클라이언트/손상 JSON 거부(원본 보존), 스니펫·커맨드 경로 해석.
 - 헤드리스 E2E `ci_driver.py`: third_octave·spectral_issues(resonance)·mono_compatibility·actionable_hints, 로컬 WAV `reference_path` LUFS-매칭 delta·third_octave largest_deltas·dynamics/stereo delta·summary, 오류 2종, `/v1/reference` 기본 레퍼런스 설정→capabilities→analyze 기본 사용→compare reference_convergence→clear.
+
+## 19. v0.13 구현 변경점 (2026-12-22 · 12차 사이클 — 믹스 히스토리·섹션 인식 타깃·Markdown 리포트)
+
+### 19.1 믹스 스냅샷 히스토리 타임라인 (`MixHistory.swift`, `AuditoryLinkServer.swift`)
+- `MixHistorySnapshot`(Codable, snake_case): `id`, `created_at`(ISO8601), `label`, `project`, `section`, `section_type`, `range_id`, `duration_ms`, `integrated_lufs`, `momentary_max_lufs`, `crest_factor_db`, `headroom_db`, `peak_dbfs`, `mono_rating`, `fold_down_loss_db`, `issue_count`, `issue_codes[]`, `reference_distance_db`, `reference_file_name`, `target_genre`, `target_distance`. 오디오 샘플·스펙트럼 원본은 저장하지 않는 경량 요약.
+- `MixHistoryStore(home:)`: `history.json`(0600, 원자적 쓰기), 최대 **50개 롤링**(초과 시 가장 오래된 것부터 제거). `append`·`all`·`latest`·`count`·`clear`(삭제 수 반환). 손상/부재 파일은 빈 목록으로 시작.
+- `MixHistory.delta(previous:current:)`: `has_previous`, `from/to_snapshot_id·created_at·label`, `lufs{previous,current,delta,formatted}`, `crest_factor_db`, `mono{previous,current,changed,improved,regressed}`(good>caution>poor 순위), `reference_distance_db{previous,current,delta,improved(Δ<−0.05),formatted}`, `target_distance{previous,current,delta,improved}`, `resolved_issues[]`, `new_issues[]`, `persisting_issues[]`, `summary`(예: `LUFS +1.2 · Ref 거리 3.4→1.8 dB (개선) · 해소 박스감(boxiness)`). 직전 스냅샷이 없으면 `has_previous:false`와 첫 스냅샷 안내.
+- HTTP(로컬 IPC Bearer 토큰·수신처 규칙 동일):
+  - `GET /v1/history` → `{count, max_snapshots:50, history[], latest}`.
+  - `POST /v1/history/snapshot` 본문 `{session_id, range_id, label?, target_genre?, section_type?, reference_path?, reference_start_sec?, reference_end_sec?}` → 구간 분석(및 옵션 레퍼런스 비교) 후 `history.append`, `{snapshot, count, max_snapshots, latest, vs_previous_snapshot}`. `range_id` 없는 `session_id` 누락은 400, 검증 실패 구간은 410 `STALE_RANGE`.
+  - `DELETE /v1/history` → `{deleted, count:0, history:[]}`. `history.json`은 지우는 즉시 빈 배열로 저장.
+- `analyze_range`·`compare_ranges` 선택 불리언 인자 **`compare_to_history`**(직전 스냅샷 대비 `vs_previous_snapshot` 반환) · **`save_snapshot`**(현재 결과를 히스토리에 저장, `saved_snapshot`·`history_count` 반환). `compare_ranges`는 B 구간 분석으로 스냅샷을 만든다. MCP 툴 10개 이름/개수 유지, `analyze_range` inputSchema에 `section_type`·`compare_to_history`·`save_snapshot`, `compare_ranges`에 `compare_to_history`·`save_snapshot` 추가.
+- `capabilities.history{supported, methods[], storage, max_snapshots, fields[], vs_previous_snapshot_note, count, latest}`.
+
+### 19.2 섹션 인식 타깃 보정 (`MixAnalyzer.swift`)
+- `MixAnalyzer.sectionTypes = [intro, verse, pre_chorus, chorus, hook, drop, bridge, breakdown, outro]`, `resolveSectionType(_:)` — 대소문자·하이픈·공백 무시, 마커 이름 접두/포함 인식(`Verse 1`, `V2`, `Pre-Chorus`, `Chorus 2`, `Hook`, `Drop`, `Bridge`, `Breakdown`, `Outro`, 한국어 별칭 일부). 미지 값은 `nil`.
+- `sectionAdjustedProfile(_:sectionType:)` → `(profile, description)`:
+  - `intro`/`breakdown`/`outro`: `lufsMin − 8.0`, `crestMinDb + 2.0` (`energy_profile: low`).
+  - `verse`/`bridge`: `lufsMin − 3.0`, `crestMinDb + 1.0` (`moderate`).
+  - `chorus`/`drop`/`hook`: `lufsMin = max(base lufsMin, center − 1.0)` (`full`).
+  - `pre_chorus`: 기본 범위(`transition`).
+- `analyze(..., targetGenre:, sectionType:)` — 기존 시그니처에 `sectionType: String? = nil` 추가(하위 호환). `target_genre`와 함께 쓰면 보정 프로파일로 `compareToTarget`을 계산하고 `target_comparison.section_adjusted_target{section_type, energy_profile, base_genre, base_lufs_min, adjusted_lufs_min, adjusted_lufs_max, base_crest_min_db, adjusted_crest_min_db, applied:true, note, definition}` + 최상위 `section_type`·`section_adjusted_target`을 반환하며 `summary`에 `section <type>: <genre> LUFS <base>→<adj> LUFS`를 붙인다. `target_genre` 없이 `section_type`만 주면 최상위 `section_type`과 `section_adjusted_target{applied:false, note}`만 반환한다.
+- 서버 `resolveSectionContext(body)`: 명시 `section_type`은 `resolveSectionType`로 정규화, 미지 값·비문자열은 400 `BAD_REQUEST`(supported_section_types 포함). 생략 시 DAW 세션 마커 중 이름이 섹션 타입으로 해석되는 것들에서 플레이헤드가 속한 구간(또는 플레이헤드 이전 마지막 마커, 없으면 첫 마커)의 마커 이름·타입을 상속한다. `capabilities.analysis`에 `section_type_arg`, `section_types`, `section_type_note`, `history_delta_args` 추가.
+
+### 19.3 믹스 진단 리포트 (`MixReportExporter`, `GET /v1/report`, 메인 창)
+- `MixReportExporter.markdown(analysis:history:reference:project:generatedAt:title:)` — 섹션: `# Auditory Link 믹스 진단 리포트`(생성 시각·프로젝트·기본 레퍼런스) → `## 1. 현재 믹스 상태`(LUFS·momentary·peak·headroom·crest·클리핑·상관도·밸런스·플래그·톤 밸런스·요약) → `## 2. 스펙트럴 문제 대역`(issues 목록·서브베이스) → `## 3. 모노 호환성`(등급·손실·상관도·문제 대역) → `## 4. 레퍼런스 · 타깃 비교`(Ref 8밴드 거리·±1 dB 밴드·summary, 타깃 장르·섹션 보정·힌트 상위 5개) → `## 5. 믹스 히스토리 추이`(각 Take 행 + 직전 대비 요약). 분석·히스토리가 없어도 안내 문구로 정상 생성.
+- `GET /v1/report` → `{version, request_id, format:"markdown", report_markdown, generated_at, has_analysis(최근 analyze 결과 존재 여부), snapshot_count, latest_snapshot, project}`. 분석 결과는 서버 메모리 마지막 `analyze_range`/스냅샷 분석에서 가져오며 감사 로그에 `tool: report`를 남긴다.
+- `MixReportExporter.comparisonPrompt(history:project:)` — 최근 두 Take 스냅샷 요약·변화·해소/신규 문제를 담은 1클립보드 AI 비교 프롬프트(스냅샷이 1개면 단일 진단 프롬프트).
+- 메인 창(`MainWindowView.swift`, `AppState.swift`): `믹스 히스토리 타임라인` 섹션(`main-history-section` — `스냅샷 저장` `main-history-snapshot`, `AI 비교 프롬프트 복사` `main-history-prompt-copy`, `지우기` `main-history-clear`, 최근 5개 Take 행 `main-history-row-<n>`, 델타 배지 `main-history-delta`, 안내 `main-history-notice`), `믹스 진단 리포트` 섹션(`main-report-section` — `리포트 복사` `main-report-copy`, `내보내기…` `main-report-export`). `AppState`는 `MixHistoryStore`(홈 디렉터리)와 `latestRecentAnalysis`를 보유하고 `refreshHistory`·`saveHistorySnapshot`·`clearHistory`·`copyHistoryPrompt`·`copyMixReport`·`exportMixReport`를 제공한다.
+
+### 19.4 검증 기준 (테스트로 고정)
+- `MixHistoryStoreV013Tests` 4개: 55개 append → 50개 롤링·0600·리로드·clear, delta(LUFS +1.2·Ref 거리 3.4→1.8 개선·해소 boxiness·모노 개선·summary), 첫 스냅샷 delta, 분석 결과 스냅샷 추출.
+- `SectionTargetV013Tests` 3개: 마커 이름 해석 11종, Intro(−19 LUFS 사인) 기본 `below` → intro 보정 `within`(target_min −22·`section_adjusted_target.applied`)·플래그 해소, Chorus(−13.8 LUFS) 기본 `within` → 코러스 보정 `below`(target_min −13·`full`), target_genre 없는 section_type은 `applied:false`.
+- `MixReportExporterV013Tests` 3개: 5개 섹션·Take 1/2·레퍼런스·프로젝트·`section intro` 포함, 빈 분석/히스토리 안내, 비교 프롬프트(`LUFS +1.2`·`해소`·`Ref 거리 3.4→1.8 dB`).
+- `ServerHistoryV013Tests` 2개: analyze(`section_type: Intro`·`save_snapshot`·`compare_to_history`·`saved_snapshot`·`vs_previous_snapshot.has_previous:false`) → 잘못된 section_type 400 → `POST /v1/history/snapshot`(2번째 Take·`has_previous:true`·양수 LUFS delta) → analyze `compare_to_history` → `GET /v1/history`·`history.json` 0600 → `GET /v1/report`(5섹션 Markdown·Take 1/2·`snapshot_count:2`) → capabilities(`history`·`report`·`section_type_arg`·`section_types`) → `DELETE /v1/history`(`deleted:2`) → 다시 0. 입력 검증(400·410·400).
+- `MCPHistoryV013Tests` 2개: 툴 10개 유지·`serverVersion 0.13.0`·analyze_range 3인자·compare_ranges 2인자 노출, MCP 인자 포워딩(`/v1/analyze`·`/v1/compare`).
+- 헤드리스 E2E `ci_driver.py` v0.13: Chorus/Intro `section_adjusted_target`·잘못된 section_type 400·`save_snapshot`+`compare_to_history` Take 1·`GET /v1/history`·`POST /v1/history/snapshot` Take 2(has_previous true)·`compare_ranges compare_to_history`·`GET /v1/report` 5섹션+히스토리·capabilities(`history`·`report`·`section_types`·MCP 툴 10개)·`DELETE /v1/history`.
+- 프로토콜 `0.13`, MCP `0.13.0`, 앱 번들 `0.13.0`. 기존 테스트의 프로토콜 버전 단언 0.13으로 갱신. 신규 XCTest 14개 → 총 220개.

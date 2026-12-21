@@ -29,6 +29,8 @@ struct MainWindowView: View {
                              color: app.approval == nil ? nil : Color(red: 1.0, green: 0.78, blue: 0.35), id: "main-approval")
                 }
                 referenceSection
+                historySection
+                reportSection
                 permissionRow
                 if let ctx = app.dawContext {
                     Text("DAW: \(ctx.connected ? "\(ctx.adapterName ?? "DAW") · \(ctx.projectName ?? "?") · \(ctx.summaryLine)" : ctx.summaryLine)")
@@ -48,6 +50,7 @@ struct MainWindowView: View {
         .onAppear {
             app.refreshDiagnostics()
             app.refreshMCPClients()
+            app.refreshHistory()
         }
     }
 
@@ -181,6 +184,119 @@ struct MainWindowView: View {
             isReferenceTargeted = targeted
         }
         .accessibilityIdentifier("main-reference-section")
+    }
+
+    // MARK: - v0.13 mix history timeline & report
+
+    private var historySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("믹스 히스토리 타임라인")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.9))
+                Spacer()
+                Button("스냅샷 저장") { app.saveHistorySnapshot() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color(red: 0.45, green: 0.92, blue: 0.62))
+                    .controlSize(.small)
+                    .accessibilityIdentifier("main-history-snapshot")
+                Button("AI 비교 프롬프트 복사") { app.copyHistoryPrompt() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("main-history-prompt-copy")
+                if !app.historySnapshots.isEmpty {
+                    Button("지우기") { app.clearHistory() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("main-history-clear")
+                }
+            }
+            if app.historySnapshots.isEmpty {
+                Text("EQ·컴프를 고친 뒤 [스냅샷 저장]을 누르면 Take 1 → Take 2 변화를 기록합니다(오디오는 저장하지 않음 · 최대 50개).")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.white.opacity(0.6))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("main-history-hint")
+            } else {
+                ForEach(Array(app.historySnapshots.suffix(5).enumerated()), id: \.element.id) { _, snap in
+                    historyRow(snap)
+                }
+                if let badge = app.historyDeltaBadge {
+                    Text("Take \(app.historySnapshots.count - 1) → Take \(app.historySnapshots.count): \(badge)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(Color(red: 0.45, green: 0.92, blue: 0.62))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("main-history-delta")
+                }
+            }
+            if let notice = app.historyNotice {
+                Text(notice)
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(0.7))
+                    .accessibilityIdentifier("main-history-notice")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.08), lineWidth: 1))
+        .accessibilityIdentifier("main-history-section")
+    }
+
+    private func historyRow(_ snap: MixHistorySnapshot) -> some View {
+        let idx = (app.historySnapshots.firstIndex(where: { $0.id == snap.id }) ?? 0) + 1
+        let lufs = snap.integrated_lufs.map { String(format: "%.1f LUFS", $0) } ?? "LUFS n/a"
+        let crest = snap.crest_factor_db.map { String(format: "crest %.1f dB", $0) } ?? "crest n/a"
+        let mono = snap.mono_rating ?? "n/a"
+        let issues = snap.issue_codes.isEmpty ? "문제 없음" : snap.issue_codes.joined(separator: ", ")
+        let ref = snap.reference_distance_db.map { String(format: " · Ref %.2f dB", $0) } ?? ""
+        let label = snap.label.map { " · \($0)" } ?? ""
+        return HStack(spacing: 8) {
+            Text("Take \(idx)")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(.white.opacity(0.9))
+                .frame(width: 52, alignment: .leading)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(lufs) · \(crest) · 모노 \(mono)\(ref)")
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.82))
+                Text("\(snap.created_at) · 문제 \(snap.issue_count) [\(issues)]\(label)")
+                    .font(.system(size: 10))
+                    .foregroundColor(.white.opacity(0.55))
+                    .lineLimit(1)
+            }
+            Spacer()
+        }
+        .accessibilityIdentifier("main-history-row-\(idx)")
+    }
+
+    private var reportSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("믹스 진단 리포트")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.9))
+                Spacer()
+                Button("리포트 복사") { app.copyMixReport() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("main-report-copy")
+                Button("내보내기…") { app.exportMixReport() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("main-report-export")
+            }
+            Text("현재 믹스 상태·스펙트럴 문제 대역·모노 호환성·레퍼런스/타깃 비교·히스토리 추이를 Markdown 리포트로 만들고 복사·저장합니다. HTTP GET /v1/report로도 받을 수 있습니다.")
+                .font(.system(size: 11))
+                .foregroundColor(.white.opacity(0.6))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("main-report-hint")
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.08), lineWidth: 1))
+        .accessibilityIdentifier("main-report-section")
     }
 
     // MARK: - v0.12 MCP client setup

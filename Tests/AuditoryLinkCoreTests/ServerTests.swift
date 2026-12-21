@@ -31,7 +31,7 @@ final class ServerTests: XCTestCase {
 
         let ok = await httpCall(server: server, method: "GET", path: "/v1/capabilities", requestId: "req-test-42")
         XCTAssertEqual(ok.status, 200)
-        XCTAssertEqual(ok.json["version"] as? String, "0.12")
+        XCTAssertEqual(ok.json["version"] as? String, "0.13")
         XCTAssertEqual(ok.json["request_id"] as? String, "req-test-42")
 
         let unknown = await httpCall(server: server, method: "GET", path: "/v1/nope")
@@ -64,7 +64,7 @@ final class ServerTests: XCTestCase {
         let cap = await httpCall(server: server, method: "GET", path: "/v1/capabilities")
         XCTAssertEqual(cap.status, 200)
         let json = cap.json
-        XCTAssertEqual(json["version"] as? String, "0.12")
+        XCTAssertEqual(json["version"] as? String, "0.13")
         XCTAssertEqual(json["state"] as? String, "capturing")
         let capture = json["capture"] as? [String: Any] ?? [:]
         XCTAssertEqual(capture["active"] as? Bool, true)
@@ -193,7 +193,7 @@ final class ServerTests: XCTestCase {
         // 1) measure_range (500 ms → 2 windows)
         let measure = await httpCall(server: server, method: "POST", path: "/v1/measure", body: ["session_id": sid, "duration_ms": 500], requestId: "req-m1")
         XCTAssertEqual(measure.status, 200)
-        XCTAssertEqual(measure.json["version"] as? String, "0.12")
+        XCTAssertEqual(measure.json["version"] as? String, "0.13")
         XCTAssertEqual(measure.json["request_id"] as? String, "req-m1")
         XCTAssertEqual(measure.json["range_id"] as? String, "r1")
         XCTAssertEqual(measure.json["pass_id"] as? String, "p1")
@@ -356,7 +356,7 @@ final class ServerTests: XCTestCase {
         let analysis = await httpCall(server: server, method: "POST", path: "/v1/analyze", body: ["session_id": sid, "range_id": rangeId], requestId: "req-a2")
         XCTAssertEqual(analysis.status, 200, "error: \(analysis.json)")
         let json = analysis.json
-        XCTAssertEqual(json["version"] as? String, "0.12")
+        XCTAssertEqual(json["version"] as? String, "0.13")
         XCTAssertEqual(json["request_id"] as? String, "req-a2")
         XCTAssertEqual(json["range_id"] as? String, rangeId)
         XCTAssertEqual(json["session_id"] as? String, sid)
@@ -731,7 +731,7 @@ final class ServerTests: XCTestCase {
         let cmp = await httpCall(server: server, method: "POST", path: "/v1/compare", body: ["session_id": sid, "range_id_a": rangeA, "range_id_b": rangeB], requestId: "req-cmp")
         XCTAssertEqual(cmp.status, 200, "error: \(cmp.json)")
         let json = cmp.json
-        XCTAssertEqual(json["version"] as? String, "0.12")
+        XCTAssertEqual(json["version"] as? String, "0.13")
         XCTAssertEqual(json["request_id"] as? String, "req-cmp")
         XCTAssertEqual(json["session_id"] as? String, sid)
         XCTAssertEqual(json["requires_approval"] as? Bool, false)

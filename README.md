@@ -1,9 +1,25 @@
-# Auditory Link v0.12
+# Auditory Link v0.13
 
 **한 번 켜면, 기존 AI가 DAW 소리와 세션 데이터를 받는다.** macOS 앱(Dock·메인 창·메뉴 막대)이 DAW에서 재생 중인 출력 소리를 최근 30초간 메모리에만 보관해 측정값·**믹스 진단**·스펙트로그램·(매회 승인된) 원음을 로컬 MCP로 전달하고, v0.4부터는 **REAPER·Ableton Live·Logic Pro·Pro Tools(PTSL) 프로젝트의 세션 전체 데이터**(템포·박자표·플레이헤드·선택·루프·마커/로케이터·마스터 버스·전체 트랙·라우팅·플러그인 체인/파라미터·센드·클립·MIDI 노트·오토메이션)를 에이전트에게 읽기 전용으로 제공합니다.
 
-> 상태: **v0.12** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.12·v0.11 변경점은 아래 [v0.12 변경점](#v012-변경점-2026-12-22)·[v0.11 변경점](#v011-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §18, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) §11·§12·§13. v0.12.0 구현·CI는 `main`에 반영됐고 태그·Release는 맥북 실기 검증 후 발행 예정입니다(최신 릴리스: [v0.11.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.11.0) · [v0.10.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.10.0) · [v0.9.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.9.0)) · [v0.9.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.9.0) · [v0.8.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.8.0) · [v0.7.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.7.0) · [v0.6.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.6.0) · [v0.5.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.5.0).
+> 상태: **v0.13** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.13·v0.12 변경점은 아래 [v0.13 변경점](#v013-변경점-2026-12-22)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §19, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) §13·§14. v0.13.0 구현·CI는 `main`에 반영, v0.12·v0.13 실기 검증·태그·Release는 맥북 잠금 해제 후 함께 예정입니다. 이전: [v0.12 변경점](#v012-변경점-2026-12-22)·[v0.11 변경점](#v011-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §18, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md) §11·§12·§13. v0.12.0 구현·CI는 `main`에 반영됐고 태그·Release는 맥북 실기 검증 후 발행 예정입니다(최신 릴리스: [v0.11.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.11.0) · [v0.10.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.10.0) · [v0.9.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.9.0)) · [v0.9.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.9.0) · [v0.8.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.8.0) · [v0.7.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.7.0) · [v0.6.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.6.0) · [v0.5.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.5.0).
 > 원 PRD: `Auditory Link PRD v1.0` → 변경점은 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md).
+
+## v0.13 변경점 (2026-12-22)
+
+- **믹스 스냅샷 히스토리 타임라인 (`MixHistory.swift`, `AuditoryLinkServer.swift`, `MainWindowView.swift`, `AppState.swift`)**:
+  - `MixHistoryStore`: `history.json`(0600, 홈 디렉터리, 최대 50개 롤링)에 **오디오 없이** 분석 요약 스냅샷만 저장합니다 — 생성 시각, 라벨, 프로젝트, 섹션/`section_type`, `range_id`, duration, integrated LUFS, momentary max, crest, headroom, peak, 모노 등급/손실, 문제 대역 수·코드, 레퍼런스 거리(`bands_8_distance_rms_db`)·파일명, 타깃 장르·거리.
+  - HTTP: **`GET /v1/history`**, **`POST /v1/history/snapshot`**(`session_id`·`range_id` + 옵션 `target_genre`·`section_type`·`reference_path`·`label` → 분석 후 저장, `vs_previous_snapshot` 반환), **`DELETE /v1/history`**.
+  - `analyze_range`·`compare_ranges` 선택 인자 **`compare_to_history:true`** → 직전 스냅샷 대비 **`vs_previous_snapshot`** `{has_previous, lufs{previous,current,delta}, crest_factor_db, mono{previous,current,changed,improved,regressed}, reference_distance_db{previous,current,delta,improved}, target_distance, resolved_issues, new_issues, persisting_issues, summary}`. **`save_snapshot:true`** → 현재 결과를 자동 저장(`saved_snapshot`, `history_count`). MCP 툴 10개 계약 유지(선택 인자만 추가).
+  - 메인 창 **믹스 히스토리 타임라인** 섹션: `스냅샷 저장` 버튼, 최근 5개 스냅샷 행(Take 번호·LUFS·crest·모노·문제·Ref 거리), 직전 대비 델타 배지(`Take 1 → Take 2: LUFS +1.2 · Ref 거리 3.4→1.8 dB · 해소 박스감(boxiness)`), **1클릭 AI 비교 프롬프트 복사**(`MixReportExporter.comparisonPrompt`), 지우기.
+- **DAW 섹션(마커) 인식 타깃 보정 — `section_type` (`MixAnalyzer.swift`, `AuditoryLinkServer.swift`, `MCPEngine.swift`)**:
+  - `analyze_range` 선택 인자 `section_type`(`intro`·`verse`·`pre_chorus`·`chorus`·`hook`·`drop`·`bridge`·`breakdown`·`outro`; `Verse 1`·`Pre-Chorus`·`V2` 같은 마커 이름도 인식). 생략 시 DAW 마커 이름에서 자동 추론(플레이헤드가 속한 마커 우선). 잘못된 값은 400 `BAD_REQUEST`.
+  - `intro`/`breakdown`/`outro`: 타깃 LUFS 허용 하한 **−8 dB**, crest 하한 +2 dB 완화(`energy_profile: low`) — `Intro`가 `Chorus`와 같은 기준으로 `below target` 경고를 받지 않습니다. `verse`/`bridge`: −3 dB·+1 dB(`moderate`). `chorus`/`drop`/`hook`: 풀 에너지 기준(`full`, 하한 = max(장르 min, 목표 중앙 −1)). `pre_chorus`: 기본 범위(`transition`).
+  - `target_comparison.section_adjusted_target{section_type, energy_profile, base_genre, base/adjusted lufs_min·lufs_max·crest_min, applied, note}` + 최상위 `section_type`·`section_adjusted_target`(target_genre 없이 쓰면 `applied:false` 안내). `get_capabilities.analysis`에 `section_type_arg`·`section_types`·`section_type_note`.
+- **믹스 진단 리포트 내보내기 (`MixReportExporter` + `GET /v1/report` + 메인 창)**:
+  - `GET /v1/report` → `{report_markdown, format:"markdown", generated_at, has_analysis, snapshot_count, latest_snapshot, project}`. 리포트는 ① 현재 믹스 상태 ② 스펙트럴 문제 대역 ③ 모노 호환성 ④ 레퍼런스·타깃 비교 ⑤ 믹스 히스토리 추이(직전 대비) 5개 섹션 Markdown.
+  - 메인 창 **믹스 진단 리포트** 섹션: `리포트 복사`, `내보내기…`(`.md` 저장).
+- 프로토콜 `0.13`, MCP 서버 `0.13.0`, 앱 번들 `0.13.0`. MCP 툴 10개 이름·오류 코드·안전 계약(원음 1회 승인·30초 TTL·60초 쿨다운·수신처 fail-closed·0600 토큰)은 그대로. `history.json`도 0600으로 저장되며 오디오 샘플은 포함하지 않습니다.
 
 ## v0.12 변경점 (2026-12-22)
 

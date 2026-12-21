@@ -26,3 +26,22 @@
 범위 밖·미실측:
 - MP3/M4A 디코드·44.1 kHz 리샘플은 XCTest(44.1k WAV)·AVFoundation 경로로 검증했으나 실기에서 MP3/M4A 파일 자체는 미시연.
 - 맥북 실기 검증·릴리스는 맥북 유휴 잠금으로 보류(01:22 잠금, 취침 중이라 해제 요청 보류).
+
+---
+
+# DONE — Auditory Link v0.13 (믹스 히스토리 타임라인·섹션 인식 타깃·Markdown 진단 리포트) — 2026-12-22 12차 사이클
+
+- [x] `MixHistory.swift`: `MixHistorySnapshot`·`MixHistoryStore`(history.json 0600·최대 50개 롤링·오디오 미저장)·`snapshot(from:)`·`delta(previous:current:)`·`MixReportExporter.markdown`(5섹션)·`comparisonPrompt`.
+- [x] HTTP: `GET /v1/history`·`POST /v1/history/snapshot`·`DELETE /v1/history`·`GET /v1/report`; analyze/compare 선택 인자 `compare_to_history`→`vs_previous_snapshot`, `save_snapshot`→`saved_snapshot`·`history_count`; capabilities `history`·`report`·`section_types`. MCP 툴 10개 유지.
+- [x] 섹션 인식 타깃: `resolveSectionType`(마커 이름 해석·서버 DAW 마커 자동 추론)·`sectionAdjustedProfile`(intro/breakdown/outro −8 dB LUFS·+2 dB crest, verse/bridge −3 dB·+1 dB, chorus/drop/hook 풀 에너지)·`section_adjusted_target` 반환·미지 값 400.
+- [x] 메인 창: 믹스 히스토리 타임라인(스냅샷 저장·Take 델타 배지·AI 비교 프롬프트 복사·지우기) + 믹스 진단 리포트(복사·`.md` 내보내기).
+- [x] 테스트: 신규 XCTest 14개(`V013Tests.swift`) → 총 220개(CI 실측), `scripts/ci_driver.py` v0.13 E2E, 버전 0.13/0.13.0/0.13.0.
+- [x] 문서: README v0.13, PRD §19, AGENTS, VERIFICATION §14, DONE/PROGRESS.
+- [x] PR #9 CI(macos-15) run 50859432402 attempt 2(`82dad56`) success — Build·XCTest 220/220(94.7 s)·app 0.13.0·E2E `SELFTEST OK`·벤치 p50 4.98/p95 8.77 ms·아티팩트 2,316,342 B → `main` 머지.
+- [ ] `main` CI success 확인.
+- [ ] 맥북 실기 검증(v0.12 + v0.13 함께, 잠금 해제 후): `live_v012.py`·v0.13 실기 시나리오(히스토리 스냅샷 2회·섹션 보정·리포트), 스크린샷, `v0.13.0` 태그·Release.
+
+범위 밖·미실측:
+- 맥북 CRD 접속 금지(잠금 상태·취침)로 실기 검증·태그·Release는 보류 — 아침에 v0.12·v0.13 함께 실기 검증 예정.
+- DAW 마커 자동 추론은 Logic/other 마커 데이터가 있는 단위 환경 없이 코드·XCTest(명시 section_type 경로)로만 검증했고, 실기 마커 자동 추론은 아침 실기에서 확인 필요.
+- `MixAnalyzer`의 섹션 보정은 LUFS·crest 하한만 조정(스펙트럼 share 타깃은 그대로 유지) — 휴리스틱이며 측정값 자체는 변경하지 않음.

@@ -30,3 +30,16 @@
 - 문서: README v0.12, PRD §18, AGENTS, VERIFICATION §13, DONE/PROGRESS.
 - CI 이력: 6270151 빌드 실패(ensureDirectory 라벨·요약식 타입체크 타임아웃) → f2d7f55 테스트 타깃 컴파일 실패(문자열 보간 이스케이프) → 92fe2cb 24/26 통과(백색잡음 문구 1·역상 서브베이스 스테레오 유의성 1) → d165584 스테레오 에너지 기준 유의성으로 수정.
 - 맥북 실기 검증: 01:15 CRD(원희-MACBOOK) 연결 직후 잠금 해제 데스크톱 확인 → 01:22 유휴 잠금(`Touch ID 또는 암호 입력`). vault `macbook.local` CRD 캔버스 키 매칭 불가로 반복 시도하지 않고, 실기 스크립트(`evidence/live_v012.py`)·릴리스 노트(`evidence/release-notes-v0.12.0.md`)만 준비한 채 CRD 세션 종료. 실기 빌드·`v0.12.0` 태그·Release는 맥북 잠금 해제 후로 보류.
+
+## v0.13 (2026-12-22 12차 — 믹스 히스토리·섹션 인식 타깃·Markdown 리포트)
+
+- 02:05 핸드오프 시작, 기준 `d7e6d87`(v0.12.0 문서), 브랜치 `v0.13/mix-history-section-targets-report` → PR #9. 맥북 CRD 접속 금지(잠금·취침) → 리눅스 코드 + macOS CI 검증.
+- CI 3회 실패 수정: `352d1bd` self.history 초기화 순서 → `cd86955`; `roundSigned` 라벨 → `97b72e0`; `fmt` String(format:) 보간 이중 백슬래시 크래시 → `82dad56`. GitHub macOS 러너 대기열 지연(cancel→rerun으로 즉시 배정).
+- 02:44 run 50859432402 attempt 2(`82dad56`) **success** — XCTest 220/220(94.7 s)·app 0.13.0·E2E `SELFTEST OK`(v0.13 체크 포함)·벤치 p50 4.98/p95 8.77 ms·아티팩트 2,316,342 B → PR #9 머지 → main CI 확인.
+- `MixHistory.swift`: `MixHistorySnapshot`·`MixHistoryStore`(history.json 0600·50개 롤링)·`MixHistory.snapshot`·`delta`·`MixReportExporter.markdown`·`comparisonPrompt`.
+- `MixAnalyzer.swift`: `sectionTypes`·`resolveSectionType`·`sectionAdjustedProfile`·`analyze(sectionType:)` + `target_comparison.section_adjusted_target`.
+- `AuditoryLinkServer.swift`: `history` 스토어·`lastAnalysis`, `GET/POST/DELETE /v1/history*`, `GET /v1/report`, analyze/compare `section_type`·`compare_to_history`·`save_snapshot`, capabilities `history`·`report`·`section_types`.
+- `MCPEngine.swift`: 0.13.0, analyze_range 3인자·compare_ranges 2인자 스키마/포워딩, instructions. `Models.swift` ALVersion 0.13, `main.swift`·`make-app.sh` 0.13.0.
+- `AppState.swift`/`MainWindowView.swift`: 믹스 히스토리 타임라인 섹션(스냅샷 저장·델타 배지·AI 비교 프롬프트 복사·지우기) + 믹스 진단 리포트 섹션(복사·내보내기).
+- 테스트: `V013Tests.swift` 14개(MixHistoryStore 4·SectionTarget 3·MixReportExporter 3·ServerHistory 2·MCPHistory 2), 기존 버전 단언 0.13 갱신, `scripts/ci_driver.py` v0.13 E2E 추가.
+- 문서: README v0.13, PRD §19, AGENTS, VERIFICATION §14, DONE/PROGRESS.

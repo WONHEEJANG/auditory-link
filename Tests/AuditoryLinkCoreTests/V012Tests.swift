@@ -588,7 +588,7 @@ final class MCPReferenceV012Tests: XCTestCase {
     func testToolDefinitionsExposeReferenceArguments() {
         let tools = MCPEngine.toolDefinitions
         XCTAssertEqual(tools.count, 10)
-        XCTAssertEqual(MCPEngine.serverVersion, "0.12.0")
+        XCTAssertEqual(MCPEngine.serverVersion, "0.13.0")
         for name in ["analyze_range", "compare_ranges"] {
             guard let tool = tools.first(where: { ($0["name"] as? String) == name }) else { return XCTFail("missing \(name)") }
             let props = (tool["inputSchema"] as? [String: Any])?["properties"] as? [String: Any] ?? [:]

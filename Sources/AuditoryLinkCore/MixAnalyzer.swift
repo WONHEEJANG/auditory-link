@@ -214,6 +214,92 @@ public enum MixAnalyzer {
         return nil
     }
 
+    // MARK: - v0.13: section-aware target adjustment (Intro / Verse / Chorus / Bridge / Outro)
+
+    /// Supported section types for the optional `section_type` argument.
+    public static let sectionTypes: [String] = ["intro", "verse", "pre_chorus", "chorus", "hook", "drop", "bridge", "breakdown", "outro"]
+
+    public static func normalizeSectionKey(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        s = s.replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "_", with: "").replacingOccurrences(of: " ", with: "")
+        return s
+    }
+
+    /// Resolves a section type from an explicit value or a DAW marker name
+    /// (e.g. "Intro", "Verse 1", "Pre-Chorus", "Chorus 2", "Hook", "Drop", "Bridge", "Breakdown", "Outro").
+    public static func resolveSectionType(_ raw: String?) -> String? {
+        guard let raw = raw else { return nil }
+        let key = normalizeSectionKey(raw)
+        guard !key.isEmpty else { return nil }
+        if key.hasPrefix("intro") || key.hasPrefix("인트로") { return "intro" }
+        if key.hasPrefix("pre") && key.contains("chorus") || key.hasPrefix("prechorus") || key.hasPrefix("프리코러스") { return "pre_chorus" }
+        if key.hasPrefix("chorus") || key.contains("chorus") || key.contains("코러스") { return "chorus" }
+        if key.hasPrefix("hook") || key.hasPrefix("후크") { return "hook" }
+        if key.hasPrefix("drop") || key.hasPrefix("드롭") { return "drop" }
+        if key.hasPrefix("verse") || key.hasPrefix("벌스") || key.hasPrefix("절") { return "verse" }
+        if key.hasPrefix("v") && key.count > 1 && key.dropFirst().allSatisfy({ $0.isNumber }) { return "verse" }
+        if key.hasPrefix("bridge") || key.hasPrefix("브릿지") || key.hasPrefix("브리지") { return "bridge" }
+        if key.hasPrefix("breakdown") || key.hasPrefix("break") || key.hasPrefix("interlude") || key.hasPrefix("브레이크") { return "breakdown" }
+        if key.hasPrefix("outro") || key.hasPrefix("아웃트로") { return "outro" }
+        return nil
+    }
+
+    /// v0.13: adjusts a genre target profile for the arrangement section. Intro/Breakdown/Outro widen
+    /// the LUFS lower bound (and crest lower bound) so a naturally quiet section is not flagged against a
+    /// full-energy chorus target; Chorus/Drop/Hook evaluate against full-energy bounds; Verse/Bridge get
+    /// a moderate widening; Pre-Chorus keeps the base range.
+    public static func sectionAdjustedProfile(_ profile: GenreTargetProfile, sectionType: String) -> (profile: GenreTargetProfile, description: [String: Any])? {
+        guard let section = resolveSectionType(sectionType) else { return nil }
+        var lufsMin = profile.lufsMin
+        let lufsMax = profile.lufsMax
+        var crestMin = profile.crestMinDb
+        var energy = "standard"
+        var note = ""
+        let center = (profile.lufsMin + profile.lufsMax) / 2.0
+        switch section {
+        case "intro", "breakdown", "outro":
+            lufsMin = profile.lufsMin - 8.0
+            crestMin = profile.crestMinDb + 2.0
+            energy = "low"
+            note = "\(section) 구간은 편곡상 여백·저에너지 구간이므로 \(profile.id) 타깃 LUFS 허용 하한을 \(String(format: "%.1f", profile.lufsMin)) → \(String(format: "%.1f", lufsMin)) LUFS로 넓히고 crest 하한을 \(String(format: "%.1f", crestMin)) dB로 완화했습니다."
+        case "verse", "bridge":
+            lufsMin = profile.lufsMin - 3.0
+            crestMin = profile.crestMinDb + 1.0
+            energy = "moderate"
+            note = "\(section) 구간은 중간 에너지 구간이므로 \(profile.id) 타깃 LUFS 허용 하한을 \(String(format: "%.1f", profile.lufsMin)) → \(String(format: "%.1f", lufsMin)) LUFS로 완화했습니다."
+        case "chorus", "drop", "hook":
+            lufsMin = max(profile.lufsMin, center - 1.0)
+            energy = "full"
+            note = "\(section) 구간은 풀 에너지 기준으로 평가합니다: \(profile.id) LUFS 허용 하한 \(String(format: "%.1f", lufsMin)) LUFS, 상한 \(String(format: "%.1f", lufsMax)) LUFS."
+        default:
+            energy = "transition"
+            note = "\(section)는 기본 \(profile.id) 타깃 범위를 유지합니다(전환 구간)."
+        }
+        let adjusted = GenreTargetProfile(
+            id: profile.id, displayName: profile.displayName, aliases: profile.aliases,
+            lufsMin: lufsMin, lufsMax: lufsMax, crestMinDb: crestMin, crestMaxDb: profile.crestMaxDb,
+            lowMinPct: profile.lowMinPct, lowMaxPct: profile.lowMaxPct,
+            lowMidMinPct: profile.lowMidMinPct, lowMidMaxPct: profile.lowMidMaxPct,
+            midMinPct: profile.midMinPct, midMaxPct: profile.midMaxPct,
+            highMinPct: profile.highMinPct, highMaxPct: profile.highMaxPct,
+            airMinPct: profile.airMinPct, airMaxPct: profile.airMaxPct, basis: profile.basis
+        )
+        let desc: [String: Any] = [
+            "section_type": section,
+            "energy_profile": energy,
+            "base_genre": profile.id,
+            "base_lufs_min": alRound(profile.lufsMin, 2),
+            "adjusted_lufs_min": alRound(lufsMin, 2),
+            "adjusted_lufs_max": alRound(lufsMax, 2),
+            "base_crest_min_db": alRound(profile.crestMinDb, 2),
+            "adjusted_crest_min_db": alRound(crestMin, 2),
+            "applied": true,
+            "note": note,
+            "definition": "section_type은 DAW 마커 이름·인자에서 추론한 편곡 구간이며, 섹션 에너지 특성에 맞게 LUFS/crest 허용 하한만 조정합니다(측정값 자체는 변경하지 않음)."
+        ]
+        return (adjusted, desc)
+    }
+
     /// Public profile list for `get_capabilities.analysis.target_profiles`.
     public static func targetProfilesJSON() -> [[String: Any]] {
         return targetProfiles.map { p in
@@ -1399,7 +1485,7 @@ public enum MixAnalyzer {
 
     /// Analyzes the whole range audio. `left` and `right` are 48 kHz float samples.
     /// v0.9: when `targetGenre` matches a genre profile, `target_comparison` is appended.
-    public static func analyze(left: [Float], right: [Float], sampleRate: Int = ALSampleRate, durationMs: Int, targetGenre: String? = nil) -> [String: Any] {
+    public static func analyze(left: [Float], right: [Float], sampleRate: Int = ALSampleRate, durationMs: Int, targetGenre: String? = nil, sectionType: String? = nil) -> [String: Any] {
         let n = min(left.count, right.count)
         let dn = Double(max(1, n))
 
@@ -1670,12 +1756,30 @@ public enum MixAnalyzer {
             enrichedSummary += " · mono: \(rating) (\(fmt(monoLossDb, 2, suffix: " dB")))"
         }
         obj["summary"] = enrichedSummary
+        let resolvedSection = resolveSectionType(sectionType)
+        if let s = resolvedSection { obj["section_type"] = s }
         if let raw = targetGenre, let profile = resolveTargetProfile(raw) {
-            let target = compareToTarget(analysis: obj, profile: profile)
-            obj["target_comparison"] = target
-            if let targetSummary = target["summary"] as? String {
-                obj["summary"] = enrichedSummary + " · " + targetSummary
+            if let s = resolvedSection, let adj = sectionAdjustedProfile(profile, sectionType: s) {
+                var target = compareToTarget(analysis: obj, profile: adj.profile)
+                target["section_adjusted_target"] = adj.description
+                obj["target_comparison"] = target
+                obj["section_adjusted_target"] = adj.description
+                let baseSummary = target["summary"] as? String ?? ""
+                let sectionNote = "section \(s): \(profile.id) LUFS \(String(format: "%.1f", profile.lufsMin))→\(String(format: "%.1f", adj.profile.lufsMin)) LUFS"
+                obj["summary"] = enrichedSummary + " · " + baseSummary + " · " + sectionNote
+            } else {
+                let target = compareToTarget(analysis: obj, profile: profile)
+                obj["target_comparison"] = target
+                if let targetSummary = target["summary"] as? String {
+                    obj["summary"] = enrichedSummary + " · " + targetSummary
+                }
             }
+        } else if let s = resolvedSection {
+            obj["section_adjusted_target"] = [
+                "section_type": s,
+                "applied": false,
+                "note": "target_genre와 함께 호출하면 \(s) 섹션에 맞춰 타깃 LUFS 허용 하한을 보정합니다."
+            ] as [String: Any]
         }
         return obj
     }

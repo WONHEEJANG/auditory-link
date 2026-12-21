@@ -48,6 +48,10 @@ public final class AuditoryLinkServer {
     /// no `reference_path` argument). Persisted to reference.json (0600) in homeDirectory.
     private var _defaultReference: ReferenceSelection? = nil
     private let referenceLock = NSLock()
+    /// v0.13: rolling mix snapshot history (history.json, max 50, lightweight — no audio).
+    public let history: MixHistoryStore
+    private var _lastAnalysis: [String: Any]? = nil
+    private let analysisLock = NSLock()
     public private(set) var port: UInt16 = 0
     public private(set) var captureState: CaptureState = .stopped
     public private(set) var currentSource: CaptureSourceInfo? = nil
@@ -74,6 +78,7 @@ public final class AuditoryLinkServer {
                 dawManager: DAWManager? = nil) throws {
         self.homeDirectory = homeDirectory
         try EndpointStore.ensureDirectory(homeDirectory)
+        self.history = MixHistoryStore(home: homeDirectory)
         self._recipients = recipientRegistry ?? RecipientRegistry.load(home: homeDirectory)
         self.dawManager = dawManager ?? DAWManager.fromEnvironment(homeDirectory: homeDirectory)
         self.engine = SessionEngine(clock: clock)
@@ -294,10 +299,18 @@ public final class AuditoryLinkServer {
                 return jsonResponse(200, handleStop(requestId: requestId, recipient: recipient), requestId)
             case ("POST", "/v1/reference"):
                 return jsonResponse(200, try handleReference(req, requestId: requestId, recipient: recipient), requestId)
+            case ("GET", "/v1/history"):
+                return jsonResponse(200, try handleHistoryGet(requestId: requestId), requestId)
+            case ("POST", "/v1/history/snapshot"):
+                return jsonResponse(200, try handleHistorySnapshot(req, requestId: requestId, recipient: recipient), requestId)
+            case ("DELETE", "/v1/history"):
+                return jsonResponse(200, handleHistoryDelete(requestId: requestId, recipient: recipient), requestId)
+            case ("GET", "/v1/report"):
+                return jsonResponse(200, try handleReport(requestId: requestId, recipient: recipient), requestId)
             case ("POST", "/v1/consent/respond"):
                 return try handleConsentRespond(req, requestId: requestId)
             default:
-                let knownPaths = ["/v1/capabilities", "/v1/session", "/v1/track", "/v1/midi", "/v1/measure", "/v1/audio", "/v1/spectrogram", "/v1/analyze", "/v1/compare", "/v1/stop", "/v1/reference", "/v1/consent/respond"]
+                let knownPaths = ["/v1/capabilities", "/v1/session", "/v1/track", "/v1/midi", "/v1/measure", "/v1/audio", "/v1/spectrogram", "/v1/analyze", "/v1/compare", "/v1/stop", "/v1/reference", "/v1/history", "/v1/history/snapshot", "/v1/report", "/v1/consent/respond"]
                 if knownPaths.contains(req.path) {
                     throw ALError(.badRequest, "이 경로는 \(req.method) 메서드를 지원하지 않습니다.")
                 }
@@ -438,7 +451,7 @@ public final class AuditoryLinkServer {
                 "tool": "analyze_range",
                 "requires_approval": false,
                 "requires_range": true,
-                "metrics": ["levels", "dynamics", "stereo", "loudness", "spectrum", "tone_balance", "spectral_issues", "mono_compatibility", "reference_comparison", "target_comparison", "actionable_hints", "flags"],
+                "metrics": ["levels", "dynamics", "stereo", "loudness", "spectrum", "tone_balance", "spectral_issues", "mono_compatibility", "reference_comparison", "target_comparison", "section_adjusted_target", "actionable_hints", "flags"],
                 "loudness_standard": "ITU-R BS.1770-4",
                 "fft_size": MixAnalyzer.fftSize,
                 "bands": MixAnalyzer.bands.map { ["id": $0.id, "hz_low": $0.hzLow, "hz_high": $0.hzHigh] as [String: Any] },
@@ -446,7 +459,11 @@ public final class AuditoryLinkServer {
                 "target_genre_arg": "target_genre",
                 "target_genres": MixAnalyzer.targetProfileIds,
                 "target_profiles": MixAnalyzer.targetProfilesJSON(),
-                "target_profile_basis": MixAnalyzer.targetProfileBasis
+                "target_profile_basis": MixAnalyzer.targetProfileBasis,
+                "section_type_arg": "section_type",
+                "section_types": MixAnalyzer.sectionTypes,
+                "section_type_note": "선택 인자 section_type(intro·verse·pre_chorus·chorus·hook·drop·bridge·breakdown·outro; 'Verse 1'·'Pre-Chorus' 같은 마커 이름도 인식)을 주거나 DAW 마커 이름에서 자동 추론하면 intro/breakdown/outro는 LUFS 허용 하한을 -8 dB 넓히고 verse/bridge는 -3 dB 완화, chorus/drop/hook은 풀 에너지 기준으로 평가해 target_comparison.section_adjusted_target에 보정 내역을 반환합니다.",
+                "history_delta_args": ["compare_to_history", "save_snapshot"]
             ] as [String: Any],
             "comparison": [
                 "supported": true,
@@ -459,6 +476,23 @@ public final class AuditoryLinkServer {
                 "target_genres": MixAnalyzer.targetProfileIds,
                 "target_convergence_fields": ["genre", "display_name", "distance_a", "distance_b", "delta_distance", "converged", "improved_metrics", "regressed_metrics", "unchanged_metrics", "metric_distances", "summary"],
                 "target_convergence_note": "선택 인자 target_genre를 주면 장르 타깃 대비 A/B 거리(목표 지표별 범위 이탈량 ÷ 목표 범위 폭의 합, 무차원·작을수록 가까움)로 A→B 수렴 여부를 판정합니다. delta_distance = distance_b − distance_a (음수 = 가까워짐)."
+            ] as [String: Any],
+            "history": [
+                "supported": true,
+                "methods": ["GET /v1/history", "POST /v1/history/snapshot", "DELETE /v1/history"],
+                "storage": "history.json (0600, homeDirectory)",
+                "max_snapshots": MixHistoryStore.maxSnapshots,
+                "fields": ["id", "created_at", "label", "project", "section", "section_type", "range_id", "duration_ms", "integrated_lufs", "momentary_max_lufs", "crest_factor_db", "headroom_db", "peak_dbfs", "mono_rating", "fold_down_loss_db", "issue_count", "issue_codes", "reference_distance_db", "reference_file_name", "target_genre", "target_distance"],
+                "vs_previous_snapshot_note": "analyze_range·compare_ranges에 compare_to_history:true를 주면 직전 스냅샷 대비 vs_previous_snapshot{has_previous, lufs{previous,current,delta}, crest_factor_db, mono, reference_distance_db{previous,current,delta,improved}, target_distance, resolved_issues, new_issues, persisting_issues, summary}를 반환합니다. save_snapshot:true는 현재 결과를 히스토리에 자동 저장합니다.",
+                "count": history.count(),
+                "latest": history.latest()?.jsonObject ?? NSNull()
+            ] as [String: Any],
+            "report": [
+                "supported": true,
+                "method": "GET /v1/report",
+                "format": "markdown",
+                "fields": ["report_markdown", "generated_at", "has_analysis", "snapshot_count", "latest_snapshot", "project"],
+                "note": "현재 믹스 상태(최근 analyze 결과)·스펙트럴 문제 대역·모노 호환성·레퍼런스/타깃 비교·믹스 히스토리 추이를 Markdown 리포트로 반환합니다."
             ] as [String: Any],
             "reference": [
                 "supported": true,
@@ -906,6 +940,7 @@ public final class AuditoryLinkServer {
             targetProfile = profile
         }
         let refArgs = try parseReferenceArguments(body)
+        let sectionContext = try resolveSectionContext(body)
         let record: RangeRecord
         do {
             record = try engine.validateRange(sessionId: sessionId, rangeId: rangeId, recipient: recipient)
@@ -916,7 +951,7 @@ public final class AuditoryLinkServer {
         guard let data = engine.readRange(record: record) else {
             throw ALError(.staleRange, "구간 오디오가 더 이상 버퍼에 없습니다. 새로 측정하세요.", details: ["reason": "range_unavailable"])
         }
-        let analysis = MixAnalyzer.analyze(left: data.left, right: data.right, sampleRate: ALSampleRate, durationMs: record.durationMs, targetGenre: targetProfile?.id)
+        let analysis = MixAnalyzer.analyze(left: data.left, right: data.right, sampleRate: ALSampleRate, durationMs: record.durationMs, targetGenre: targetProfile?.id, sectionType: sectionContext.type)
         var obj: [String: Any] = [
             "version": ALVersion,
             "request_id": requestId,
@@ -938,6 +973,16 @@ public final class AuditoryLinkServer {
                 audit.log(event: "request", tool: "analyze_range", recipient: recipient, requestId: requestId, result: "error", reason: "reference_error", errorCode: error.code.rawValue)
                 throw error
             }
+        }
+        setLastAnalysis(obj)
+        let snap = makeSnapshot(from: obj, targetProfile: targetProfile, label: (body["label"] as? String).flatMap { $0.isEmpty ? nil : $0 }, section: sectionContext.name, sectionType: sectionContext.type, rangeId: rangeId, durationMs: record.durationMs)
+        if boolValue(body["compare_to_history"]) {
+            obj["vs_previous_snapshot"] = MixHistory.delta(previous: history.latest(), current: snap)
+        }
+        if boolValue(body["save_snapshot"]) {
+            history.append(snap)
+            obj["saved_snapshot"] = snap.jsonObject
+            obj["history_count"] = history.count()
         }
         audit.log(event: "request", tool: "analyze_range", recipient: recipient, requestId: requestId, durationMs: record.durationMs, result: "ok")
         return obj
@@ -1021,8 +1066,199 @@ public final class AuditoryLinkServer {
                 throw error
             }
         }
+        var bForSnapshot = analysisB
+        if let rc = obj["reference_comparison"] { bForSnapshot["reference_comparison"] = rc }
+        let snap = makeSnapshot(from: bForSnapshot, targetProfile: targetProfile, label: (body["label"] as? String).flatMap { $0.isEmpty ? nil : $0 }, section: nil, sectionType: nil, rangeId: rangeB, durationMs: recB.durationMs)
+        if boolValue(body["compare_to_history"]) {
+            obj["vs_previous_snapshot"] = MixHistory.delta(previous: history.latest(), current: snap)
+        }
+        if boolValue(body["save_snapshot"]) {
+            history.append(snap)
+            obj["saved_snapshot"] = snap.jsonObject
+            obj["history_count"] = history.count()
+        }
         audit.log(event: "request", tool: "compare_ranges", recipient: recipient, requestId: requestId, durationMs: recA.durationMs, result: "ok")
         return obj
+    }
+
+    // MARK: - History & report (v0.13)
+
+    private func boolValue(_ any: Any?) -> Bool {
+        if any == nil || any is NSNull { return false }
+        if let b = any as? Bool { return b }
+        if let n = any as? NSNumber { return n.boolValue }
+        return false
+    }
+
+    private func setLastAnalysis(_ analysis: [String: Any]) {
+        analysisLock.lock()
+        _lastAnalysis = analysis
+        analysisLock.unlock()
+    }
+
+    private func lastAnalysis() -> [String: Any]? {
+        analysisLock.lock()
+        defer { analysisLock.unlock() }
+        return _lastAnalysis
+    }
+
+    private func dawProjectName() -> String? {
+        let eval = dawManager.evaluate()
+        return eval.session?.projectName
+    }
+
+    private struct SectionContext {
+        var name: String?
+        var type: String?
+    }
+
+    /// v0.13: explicit `section_type` argument wins; otherwise infer from the DAW marker at the
+    /// playhead (or the first recognizable marker name). Invalid explicit values are BAD_REQUEST.
+    private func resolveSectionContext(_ body: [String: Any]) throws -> SectionContext {
+        if let raw = body["section_type"], !(raw is NSNull) {
+            guard let s = raw as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ALError(.badRequest, "section_type은 비어 있지 않은 문자열이어야 합니다.", details: ["supported_section_types": MixAnalyzer.sectionTypes])
+            }
+            guard let resolved = MixAnalyzer.resolveSectionType(s) else {
+                throw ALError(.badRequest, "지원하지 않는 section_type입니다: \(s)", details: ["section_type": s, "supported_section_types": MixAnalyzer.sectionTypes])
+            }
+            return SectionContext(name: s, type: resolved)
+        }
+        if let inferred = inferSectionTypeFromDAW() {
+            return SectionContext(name: inferred.name, type: inferred.type)
+        }
+        return SectionContext(name: nil, type: nil)
+    }
+
+    private func inferSectionTypeFromDAW() -> (name: String, type: String)? {
+        guard let session = dawManager.evaluate().session else { return nil }
+        let markers = session.markers.compactMap { m -> (DAWMarker, String)? in
+            guard let t = MixAnalyzer.resolveSectionType(m.name) else { return nil }
+            return (m, t)
+        }
+        guard !markers.isEmpty else { return nil }
+        let sorted = markers.sorted { ($0.0.positionSeconds ?? 0) < ($1.0.positionSeconds ?? 0) }
+        var chosen: (DAWMarker, String)? = nil
+        if let ph = session.playhead?.seconds {
+            for (i, item) in sorted.enumerated() {
+                let start = item.0.positionSeconds ?? 0
+                let end = item.0.endSeconds ?? (i + 1 < sorted.count ? (sorted[i + 1].0.positionSeconds ?? Double.greatestFiniteMagnitude) : Double.greatestFiniteMagnitude)
+                if ph >= start && ph < end { chosen = item; break }
+            }
+            if chosen == nil { chosen = sorted.last { ($0.0.positionSeconds ?? 0) <= ph } }
+        }
+        if chosen == nil { chosen = sorted.first }
+        guard let c = chosen else { return nil }
+        return (name: c.0.name, type: c.1)
+    }
+
+    private func makeSnapshot(from analysis: [String: Any], targetProfile: MixAnalyzer.GenreTargetProfile?, label: String?, section: String?, sectionType: String?, rangeId: String?, durationMs: Int?) -> MixHistorySnapshot {
+        var targetDistance: Double? = nil
+        if let p = targetProfile {
+            let d = MixAnalyzer.targetDistance(analysis: analysis, profile: p)
+            if d.measuredCount > 0 { targetDistance = d.total }
+        }
+        let resolvedSectionType = sectionType ?? (analysis["section_type"] as? String)
+        return MixHistory.snapshot(from: analysis, label: label, project: dawProjectName(), section: section, sectionType: resolvedSectionType, rangeId: rangeId, durationMs: durationMs, targetGenre: targetProfile?.id, targetDistance: targetDistance)
+    }
+
+    private func handleHistoryGet(requestId: String) throws -> [String: Any] {
+        let list = history.all()
+        return [
+            "version": ALVersion,
+            "request_id": requestId,
+            "count": list.count,
+            "max_snapshots": MixHistoryStore.maxSnapshots,
+            "history": list.map { $0.jsonObject },
+            "latest": list.last?.jsonObject ?? NSNull(),
+            "note": "오디오는 저장하지 않는 경량 분석 스냅샷 타임라인입니다(history.json 0600, 최대 50개 롤링)."
+        ]
+    }
+
+    private func handleHistorySnapshot(_ req: HTTPRequest, requestId: String, recipient: String) throws -> [String: Any] {
+        let body = try parseBody(req.body)
+        guard let sessionId = body["session_id"] as? String, !sessionId.isEmpty else {
+            throw ALError(.badRequest, "session_id가 필요합니다.")
+        }
+        guard let rangeId = body["range_id"] as? String, !rangeId.isEmpty else {
+            throw ALError(.badRequest, "range_id가 필요합니다. 먼저 measure_range를 호출하세요.")
+        }
+        var targetProfile: MixAnalyzer.GenreTargetProfile? = nil
+        if let rawGenre = body["target_genre"], !(rawGenre is NSNull) {
+            guard let genre = rawGenre as? String, !genre.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ALError(.badRequest, "target_genre는 비어 있지 않은 문자열이어야 합니다.", details: ["supported_genres": MixAnalyzer.targetProfileIds])
+            }
+            guard let profile = MixAnalyzer.resolveTargetProfile(genre) else {
+                throw ALError(.badRequest, "지원하지 않는 target_genre입니다: \(genre)", details: ["target_genre": genre, "supported_genres": MixAnalyzer.targetProfileIds])
+            }
+            targetProfile = profile
+        }
+        let refArgs = try parseReferenceArguments(body)
+        let sectionContext = try resolveSectionContext(body)
+        let record: RangeRecord
+        do {
+            record = try engine.validateRange(sessionId: sessionId, rangeId: rangeId, recipient: recipient)
+        } catch let error as ALError {
+            audit.log(event: "request", tool: "history_snapshot", recipient: recipient, requestId: requestId, result: "error", reason: "stale_range", errorCode: error.code.rawValue)
+            throw error
+        }
+        guard let data = engine.readRange(record: record) else {
+            throw ALError(.staleRange, "구간 오디오가 더 이상 버퍼에 없습니다. 새로 측정하세요.", details: ["reason": "range_unavailable"])
+        }
+        let analysis = MixAnalyzer.analyze(left: data.left, right: data.right, sampleRate: ALSampleRate, durationMs: record.durationMs, targetGenre: targetProfile?.id, sectionType: sectionContext.type)
+        var obj: [String: Any] = [:]
+        for (key, value) in analysis { obj[key] = value }
+        if let resolved = resolveReference(refArgs) {
+            let ref = try loadReferenceAnalysis(resolved.selection, source: resolved.source)
+            obj["reference_comparison"] = MixAnalyzer.referenceComparison(mix: analysis, reference: ref.analysis, referenceInfo: ref.info)
+        }
+        let label = (body["label"] as? String).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        let snap = makeSnapshot(from: obj, targetProfile: targetProfile, label: label, section: sectionContext.name, sectionType: sectionContext.type, rangeId: rangeId, durationMs: record.durationMs)
+        history.append(snap)
+        setLastAnalysis(obj)
+        let previous = history.all().dropLast().last
+        audit.log(event: "request", tool: "history_snapshot", recipient: recipient, requestId: requestId, durationMs: record.durationMs, result: "ok")
+        return [
+            "version": ALVersion,
+            "request_id": requestId,
+            "snapshot": snap.jsonObject,
+            "count": history.count(),
+            "max_snapshots": MixHistoryStore.maxSnapshots,
+            "latest": snap.jsonObject,
+            "vs_previous_snapshot": MixHistory.delta(previous: previous, current: snap)
+        ]
+    }
+
+    private func handleHistoryDelete(requestId: String, recipient: String) -> [String: Any] {
+        let removed = history.clear()
+        audit.log(event: "request", tool: "history_delete", recipient: recipient, requestId: requestId, result: "ok", reason: "cleared")
+        return [
+            "version": ALVersion,
+            "request_id": requestId,
+            "deleted": removed,
+            "count": 0,
+            "history": [Any]()
+        ]
+    }
+
+    private func handleReport(requestId: String, recipient: String) throws -> [String: Any] {
+        let analysis = lastAnalysis()
+        let list = history.all()
+        let project = dawProjectName()
+        let now = Date()
+        let md = MixReportExporter.markdown(analysis: analysis, history: list, reference: defaultReference, project: project, generatedAt: now)
+        audit.log(event: "request", tool: "report", recipient: recipient, requestId: requestId, result: "ok")
+        return [
+            "version": ALVersion,
+            "request_id": requestId,
+            "format": "markdown",
+            "report_markdown": md,
+            "generated_at": alISO8601(now),
+            "has_analysis": analysis != nil,
+            "snapshot_count": list.count,
+            "latest_snapshot": list.last?.jsonObject ?? NSNull(),
+            "project": project ?? NSNull()
+        ]
     }
 
     // MARK: - Reference (v0.12)

@@ -79,11 +79,16 @@ final class AppState: ObservableObject {
     @Published var mcpClients: [MCPClientDescriptor] = []
     @Published var mcpSetupNotice: String? = nil
     @Published var mcpDoctorText: String? = nil
+    // v0.13: mix history timeline + report
+    @Published var historySnapshots: [MixHistorySnapshot] = []
+    @Published var historyNotice: String? = nil
     private var referenceAnalysis: [String: Any]? = nil
     private var referenceInfo: [String: Any] = [:]
 
     let homeDirectory: URL
     var server: AuditoryLinkServer?
+    var historyStore: MixHistoryStore? = nil
+    private var latestRecentAnalysis: [String: Any]? = nil
     private let tapEngine = CoreAudioTapEngine()
     private var feeder: SyntheticFeeder?
     private var meterTimer: Timer?
@@ -96,6 +101,7 @@ final class AppState: ObservableObject {
 
     init() {
         self.homeDirectory = EndpointStore.defaultHomeDirectory()
+        self.historyStore = MixHistoryStore(home: self.homeDirectory)
         let env = ProcessInfo.processInfo.environment
         if let wav = env["AUDITORY_LINK_TEST_WAV"], !wav.isEmpty, FileManager.default.fileExists(atPath: wav) {
             syntheticWAVURL = URL(fileURLWithPath: wav)
@@ -617,6 +623,7 @@ final class AppState: ObservableObject {
 
     /// v0.12: updates the diagnostic line and the live reference comparison from a recent MixAnalyzer result.
     private func applyRecentAnalysis(_ analysis: [String: Any]) {
+        latestRecentAnalysis = analysis
         var parts: [String] = []
         if let si = analysis["spectral_issues"] as? [String: Any], let codes = si["codes"] as? [String] {
             parts.append(codes.isEmpty ? "스펙트럴 문제 없음" : "스펙트럴: " + codes.joined(separator: ", "))
@@ -770,6 +777,84 @@ final class AppState: ObservableObject {
             let text = report.plainText
             DispatchQueue.main.async {
                 self?.mcpDoctorText = text
+            }
+        }
+    }
+
+    // MARK: - Mix history & report (v0.13)
+
+    func refreshHistory() {
+        historySnapshots = historyStore?.all() ?? []
+    }
+
+    private func currentAnalysisForReport() -> [String: Any]? {
+        if let a = latestRecentAnalysis { return a }
+        if let engine = server?.engine { return engine.recentAnalysis(maxSeconds: 4.0) }
+        return nil
+    }
+
+    /// Saves a lightweight snapshot of the most recent analysis into the history timeline.
+    func saveHistorySnapshot() {
+        guard let store = historyStore, let analysis = currentAnalysisForReport() else {
+            historyNotice = "분석할 오디오가 아직 없습니다. 재생 중에 다시 시도하세요."
+            return
+        }
+        let snap = MixHistory.snapshot(from: analysis, project: dawContext?.projectName)
+        store.append(snap)
+        refreshHistory()
+        historyNotice = "Take \(historySnapshots.count) 스냅샷 저장됨"
+    }
+
+    func clearHistory() {
+        _ = historyStore?.clear()
+        refreshHistory()
+        historyNotice = "히스토리를 비웠습니다"
+    }
+
+    /// Delta between the latest snapshot and the one before it (nil-safe when only one or none).
+    var historyDelta: [String: Any]? {
+        let list = historySnapshots
+        guard let last = list.last else { return nil }
+        let prev: MixHistorySnapshot? = list.count >= 2 ? list[list.count - 2] : nil
+        return MixHistory.delta(previous: prev, current: last)
+    }
+
+    var historyDeltaBadge: String? {
+        guard let d = historyDelta, historySnapshots.count >= 2 else { return nil }
+        return d["summary"] as? String
+    }
+
+    private func mixReportMarkdown() -> String {
+        return MixReportExporter.markdown(analysis: currentAnalysisForReport(), history: historySnapshots, reference: server?.defaultReference, project: dawContext?.projectName)
+    }
+
+    func copyHistoryPrompt() {
+        let text = MixReportExporter.comparisonPrompt(history: historySnapshots, project: dawContext?.projectName)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        historyNotice = "AI 비교 프롬프트를 복사했습니다"
+    }
+
+    func copyMixReport() {
+        let text = mixReportMarkdown()
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        historyNotice = "믹스 진단 리포트를 복사했습니다"
+    }
+
+    func exportMixReport() {
+        let panel = NSSavePanel()
+        panel.title = "믹스 진단 리포트 내보내기"
+        panel.nameFieldStringValue = "mix-report-\(Int(Date().timeIntervalSince1970)).md"
+        panel.allowedContentTypes = [UTType.plainText]
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try mixReportMarkdown().write(to: url, atomically: true, encoding: .utf8)
+                historyNotice = "리포트 저장: \(url.lastPathComponent)"
+            } catch {
+                historyNotice = "리포트 저장 실패: \(error.localizedDescription)"
             }
         }
     }

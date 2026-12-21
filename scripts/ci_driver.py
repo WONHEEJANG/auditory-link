@@ -37,7 +37,7 @@ mcp_bin = sys.argv[2]
 with open(endpoint_path) as f:
     ep = json.load(f)
 base = "http://%s:%d" % (ep["host"], ep["port"])
-check(ep.get("version") == "0.12", "endpoint.json version 0.11")
+check(ep.get("version") == "0.13", "endpoint.json version 0.11")
 check(len(ep.get("token", "")) >= 40, "endpoint.json carries a per-install token")
 check(ep.get("consentKey") is not None, "endpoint.json has test-mode consent key")
 
@@ -142,7 +142,7 @@ check(tool_names == expected_tools, "tools/list has 10 tools: %s" % tool_names)
 
 # get_capabilities
 res, capm = tool("get_capabilities")
-check(res.get("isError") is False and capm.get("version") == "0.12", "get_capabilities ok, version 0.11")
+check(res.get("isError") is False and capm.get("version") == "0.13", "get_capabilities ok, version 0.11")
 check(capm.get("state") == "capturing", "get_capabilities state capturing")
 check(capm["audio"]["policy"] == "approval_required" and capm["audio"]["max_duration_ms"] == 8000,
       "audio policy approval_required, max 8000 ms")
@@ -284,7 +284,7 @@ check(range_id.startswith("r") and pass_id.startswith("p"), "range_id %s / pass_
 # analyze_range (v0.6 mix diagnostics — no approval needed)
 res, an = tool("analyze_range", {"session_id": sid, "range_id": range_id})
 check(res.get("isError") is False, "analyze_range ok")
-check(an.get("version") == "0.12" and an.get("range_id") == range_id and an.get("requires_approval") is False,
+check(an.get("version") == "0.13" and an.get("range_id") == range_id and an.get("requires_approval") is False,
       "analyze_range version 0.11 / range_id / requires_approval false")
 al = an["levels"]
 check(abs(al["peak_dbfs"]["L"] - 0.0) <= 0.2 and abs(al["peak_dbfs"]["R"] - (-6.02)) <= 0.2,
@@ -348,7 +348,7 @@ check(res.get("isError") is True and res.get("structuredContent", {}).get("error
 # compare_ranges (v0.7 A/B comparison — same range as A and B => zero delta, no approval)
 res, cmp = tool("compare_ranges", {"session_id": sid, "range_id_a": range_id, "range_id_b": range_id})
 check(res.get("isError") is False, "compare_ranges ok")
-check(cmp.get("version") == "0.12" and cmp.get("requires_approval") is False and cmp.get("range_a", {}).get("range_id") == range_id,
+check(cmp.get("version") == "0.13" and cmp.get("requires_approval") is False and cmp.get("range_a", {}).get("range_id") == range_id,
       "compare_ranges version 0.11 / requires_approval false / range_a")
 check(cmp.get("range_b", {}).get("range_id") == range_id, "compare_ranges range_b echoed")
 cl = cmp.get("loudness", {}).get("integrated_lufs", {})
@@ -466,6 +466,51 @@ status, clr = http("POST", "/v1/reference", {"clear": True})
 check(status == 200 and clr.get("cleared") is True, "POST /v1/reference clear removes default reference")
 res, can3 = tool("analyze_range", {"session_id": sid, "range_id": range_id})
 check("reference_comparison" not in can3, "after clear: analyze_range has no reference_comparison")
+
+# v0.13: section-aware targets + mix history timeline + report
+res, asec = tool("analyze_range", {"session_id": sid, "range_id": range_id, "target_genre": "pop", "section_type": "Chorus"})
+sat = asec.get("section_adjusted_target", {})
+check(res.get("isError") is False and asec.get("section_type") == "chorus"
+      and sat.get("applied") is True and sat.get("energy_profile") == "full"
+      and asec.get("target_comparison", {}).get("section_adjusted_target", {}).get("section_type") == "chorus",
+      "analyze_range section_type=Chorus -> section_adjusted_target full energy")
+res, aint = tool("analyze_range", {"session_id": sid, "range_id": range_id, "target_genre": "pop", "section_type": "Intro"})
+sat_i = aint.get("section_adjusted_target", {})
+check(res.get("isError") is False and sat_i.get("applied") is True and sat_i.get("energy_profile") == "low"
+      and sat_i.get("adjusted_lufs_min", 99) < sat_i.get("base_lufs_min", -99),
+      "analyze_range section_type=Intro widens LUFS lower bound (%.1f -> %.1f)" % (sat_i.get("base_lufs_min", 0), sat_i.get("adjusted_lufs_min", 0)))
+res, abad = tool("analyze_range", {"session_id": sid, "range_id": range_id, "section_type": "banana"})
+check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "BAD_REQUEST",
+      "analyze_range unknown section_type -> BAD_REQUEST")
+res, hsnap = tool("analyze_range", {"session_id": sid, "range_id": range_id, "target_genre": "pop", "section_type": "verse",
+                                   "compare_to_history": True, "save_snapshot": True})
+check(res.get("isError") is False and isinstance(hsnap.get("saved_snapshot"), dict) and hsnap.get("history_count") == 1
+      and hsnap.get("vs_previous_snapshot", {}).get("has_previous") is False,
+      "analyze_range save_snapshot + compare_to_history -> Take 1 saved")
+status, hlist = http("GET", "/v1/history")
+check(status == 200 and hlist.get("count") == 1 and hlist.get("latest", {}).get("integrated_lufs") is not None,
+      "GET /v1/history lists 1 snapshot")
+status, hsnap2 = http("POST", "/v1/history/snapshot", {"session_id": sid, "range_id": range_id, "label": "Take 2", "target_genre": "pop"})
+vs2 = hsnap2.get("vs_previous_snapshot", {})
+check(status == 200 and hsnap2.get("count") == 2 and hsnap2.get("snapshot", {}).get("label") == "Take 2"
+      and vs2.get("has_previous") is True and isinstance(vs2.get("summary"), str),
+      "POST /v1/history/snapshot -> count 2 with vs_previous_snapshot")
+res, hcmp = tool("compare_ranges", {"session_id": sid, "range_id_a": range_id, "range_id_b": range_id, "compare_to_history": True})
+check(res.get("isError") is False and hcmp.get("vs_previous_snapshot", {}).get("has_previous") is True,
+      "compare_ranges compare_to_history -> vs_previous_snapshot")
+status, rep = http("GET", "/v1/report")
+md = rep.get("report_markdown", "")
+check(status == 200 and rep.get("format") == "markdown" and "## 1. 현재 믹스 상태" in md
+      and "## 5. 믹스 히스토리 추이" in md and "Take 1" in md and "Take 2" in md and rep.get("snapshot_count") == 2,
+      "GET /v1/report -> Markdown with all sections + history")
+res, cap13 = tool("get_capabilities")
+check(cap13.get("history", {}).get("supported") is True and cap13.get("report", {}).get("supported") is True
+      and "chorus" in cap13.get("analysis", {}).get("section_types", [])
+      and len(rpc("tools/list").get("result", {}).get("tools", [])) == 10,
+      "capabilities: history/report/section_types; MCP tools stay 10")
+status, hdel = http("DELETE", "/v1/history")
+check(status == 200 and hdel.get("deleted") == 2 and hdel.get("count") == 0,
+      "DELETE /v1/history clears timeline")
 
 # get_audio -> APPROVAL_PENDING
 res, pend = tool("get_audio", {"session_id": sid, "range_id": range_id})
