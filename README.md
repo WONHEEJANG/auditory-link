@@ -1,9 +1,20 @@
-# Auditory Link v0.7
+# Auditory Link v0.8
 
 **한 번 켜면, 기존 AI가 DAW 소리와 세션 데이터를 받는다.** macOS 메뉴 막대 앱이 DAW에서 재생 중인 출력 소리를 최근 30초간 메모리에만 보관해 측정값·**믹스 진단**·스펙트로그램·(매회 승인된) 원음을 로컬 MCP로 전달하고, v0.4부터는 **REAPER·Ableton Live·Logic Pro·Pro Tools(PTSL) 프로젝트의 세션 전체 데이터**(템포·박자표·플레이헤드·선택·루프·마커/로케이터·마스터 버스·전체 트랙·라우팅·플러그인 체인/파라미터·센드·클립·MIDI 노트·오토메이션)를 에이전트에게 읽기 전용으로 제공합니다.
 
-> 상태: **v0.7** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.7 변경점은 아래 [v0.7 변경점](#v07-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §14, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md). 최신 릴리스: [v0.7.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.7.0) · [v0.6.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.6.0) · [v0.5.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.5.0).
+> 상태: **v0.8** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.8 변경점은 아래 [v0.8 변경점](#v08-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §15, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md). 최신 릴리스: [v0.8.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.8.0) · [v0.7.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.7.0) · [v0.6.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.6.0) · [v0.5.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.5.0).
 > 원 PRD: `Auditory Link PRD v1.0` → 변경점은 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md).
+
+## v0.8 변경점 (2026-12-21)
+
+- **Logic 타임라인 마커·템포 맵** (`DAWLogic.swift`): `ProjectData`의 `qSvE` classId `0x16` 마커 이벤트(48 B, `0x12` — tick·link)와 `qSxT` RTF 이름(link 매칭, `LogicRTFText`가 CP949 `\'hh`·`\uN` 처리)을 읽어 `daw.markers`를 채운다. 예: `Nacre.logicx` → `00  Pearl`(0박), `Verse1`(16박), `Pull1`(48박), `Tide1`(64박), `Glass1`(96박), `Verse B1`(112박), `High Tide1`(144박), `Foam1`(176박) — 76 BPM 기준 `position_seconds` 포함.
+  - 템포 이벤트(`qSvE` classId `3`, `0x60`, BPM×10,000)가 2개 이상이면 `daw.tempo_map`으로 내보내고 마커 초를 템포 맵으로 환산. 형식이 어긋나면 warning만 남기고(graceful) 해석 가능한 마커는 유지. `DAWDataCapabilities.logic`에 `markers`·`tempo_map` 추가, 어댑터 진단 `extracted`에 `markers`·`tempo_changes`.
+- **`compare_ranges` 라우드니스 편향 가드·비교 진단 플래그** (`MixAnalyzer.swift`):
+  - `loudness_guard {delta_lufs, threshold_lu:1.5, mismatch, note}` — |ΔLUFS| ≥ 1.5 LU이면 `mismatch:true`. B가 단순히 음량만 커져도 "더 좋다"고 착각하지 않도록, 대역·톤 delta는 음량 보정 관점에서 해석하라는 note를 함께 반환.
+  - `comparison_flags[]`: `loudness_mismatch`, `low_end_buildup`/`low_end_reduction`, `mud_buildup`/`mud_reduction`, `harshness_shift`/`harshness_reduction`, `air_gain`/`air_loss`, `headroom_loss`, `clipping_increase`, `crest_reduction`, `mono_regression`, `stereo_balance_shift` — 모두 delta=B−A의 결정론적 임계치. `flag_notes{flag: 설명}` 동봉.
+  - `tone_balance{low_share_pct, low_mid_share_pct, mid_share_pct, high_share_pct, air_share_pct}` 각 `{a,b,delta}`. `summary`에 B의 low/mid/high 톤 비율·`loudness_mismatch` 경고·`mix_flags` 추가.
+- **`analyze_range` 톤 밸런스·다이나믹 힌트** (`MixAnalyzer.swift`): `tone_balance`(매크로 share 합 + `tilt_db = 10log10((high+air)/low)`)와 `dynamics.loudness_range_hint_lu`(momentary_max − integrated LUFS) 추가, `summary`에 `tone … tilt … dB` 포함.
+- 프로토콜 `0.8`, MCP 서버 `0.8.0`, 앱 번들 `0.8.0`. 기존 안전 계약과 오류 코드는 그대로.
 
 ## v0.7 변경점 (2026-12-21)
 
@@ -163,7 +174,7 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 **ChatGPT 데스크탑 / 기타 MCP 클라이언트** — stdio 명령 `auditory-link-mcp`(절대경로)을 등록하면 됩니다.
 `AUDITORY_LINK_ENDPOINT`로 `endpoint.json` 경로를 바꿀 수 있고, `AUDITORY_LINK_RECIPIENT`는 승인 창·감사 로그에 표시되는 수신처 별칭입니다.
 
-## MCP 툴 (9개)
+## MCP 툴 (10개)
 
 | 툴 | 입력 | 반환 |
 |---|---|---|
@@ -173,6 +184,7 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 | `get_midi_notes` | `track_id` \| `track_index` \| `track_name`, `clip_id?`, `start_beat?`, `end_beat?`, `offset?`, `limit?` | `notes:[[pitch,velocity,startBeat,durationBeats,channel],…]`, `columns`, `total_notes`, `matched_notes`, `returned`, `has_more`, `next_offset` — 박은 타임라인 기준, 채널 1부터 |
 | `measure_range` | `session_id`, `duration_ms`(250~30000, 250 배수, 최대 120창) | `range_id`, `pass_id`, `time_base:"range_start"`, `window_ms:250`, `windows[{start_ms, rms_dbfs[L,R], peak_dbfs[L,R], silent}]` (완전 무음은 `null`) |
 | `analyze_range` | `session_id`, `range_id` | **믹스 진단**(파생 측정, 승인 불요): `levels`(peak/rms dBFS·crest·headroom·clipped_samples·dc_offset), `dynamics`, `stereo`(phase_correlation·mono_sum_loss_db·stereo_balance_db·side_mid_ratio_db), `loudness`(BS.1770-4 `integrated_lufs`·`momentary_max_lufs`), `spectrum`(8밴드 `energy_dbfs`·`share_pct`·`centroid_hz`·`dominant_band`), `flags`, `warnings`, `summary`, `method` |
+| `compare_ranges` | `session_id`, `range_id_a`(기준 A), `range_id_b`(비교 B) | A↔B 델타(`delta = B − A`): `loudness`·`levels`·`stereo`·`spectrum`(8밴드 `{a,b,delta}`·`dominant_band changed`)·**`tone_balance`**·**`loudness_guard`**(|ΔLUFS|≥1.5 LU)·**`comparison_flags`**·`flag_notes`·`flags{a,b,added,removed}`·`warnings`·`summary`·`method`. 파생 측정, 승인 불요 |
 | `get_audio` | `session_id`, `range_id`, `duration_ms?`(≤8000, 기본 `min(4000, 구간)`) | **MCP `audio`**(`audio/wav`, 48 kHz 16-bit PCM 스테레오) + 메타(표본화율·채널 순서·프레임 수·sha256·approval_id). 승인 전에는 `APPROVAL_PENDING` |
 | `get_spectrogram` | `session_id`, `range_id` | **MCP `image`**(`image/png`, 1024×256, 로그 주파수 30 Hz~24 kHz, −96~0 dBFS, 모노 합산). 원음이 아닌 파생 시각화라 승인 불요 |
 | `stop_and_clear` | — | 수집 중지, 30초 버퍼·모든 `range_id`·대기 중 승인 삭제. 재개는 사용자가 메뉴에서 |
@@ -250,7 +262,7 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 ## 알려진 한계 (v0.4)
 
 - **DAW 라이브 검증 범위**: v0.4 어댑터는 실제 포맷 픽스처(`.rpp`/`.als` gzip/`.logicx` plist)와 가짜 전송 계층으로 검증했습니다. 실제 REAPER·Ableton Live·Logic Pro·Pro Tools 세션에 붙여 실기 검증은 하지 않았습니다. 설정이 없으면 여전히 `Main Mix` 별칭 1개이며 재생 상태는 오디오 신호 기반 추정입니다.
-- **Logic Pro**: `.logicx` 바이너리 `ProjectData`(플러그인·믹서·클립·MIDI·오토메이션·플레이헤드)는 Apple 비공개 포맷이라 파싱하지 않습니다. plist 메타데이터(템포·박자표·샘플레이트·트랙 수·Logic 버전)와 `DisplayState.plist`의 트랙 이름(베스트에포트)만 제공합니다.
+- **Logic Pro**: `.logicx` 바이너리 `ProjectData`는 Apple 비공개 포맷이라 일부만 읽습니다(v0.7 트랙 이름·믹서 스트립·키, v0.8 타임라인 마커·템포 이벤트). 플러그인·클립·MIDI 노트·오토메이션·플레이헤드·박자표 변화는 아직 파싱하지 않습니다. plist 메타데이터(템포·박자표·샘플레이트·트랙 수·Logic 버전)와 `DisplayState.plist`의 트랙
 - **Pro Tools PTSL**: PTSL은 gRPC/protobuf이며 Swift gRPC 런타임을 번들하지 않습니다. 사용자가 로컬 JSON 브리지(`POST {command, request}` → `{response}`)를 띄워 `AUDITORY_LINK_PTSL_BRIDGE`로 지정해야 하며, 브리지가 없으면 진단 정보만 반환합니다. 템포·박자표·플러그인·클립·MIDI는 매핑 범위 밖입니다.
 - **REAPER**: MIDI 노트 박 환산은 프로젝트 단일 템포 기준(템포 맵·`IGNTEMPO` 무시)입니다. VST/AU 바이너리 상태의 내부 파라미터는 해석하지 않고 `PARMENV`·JS 슬라이더만 파라미터 목록에 넣습니다. Web Remote만 연결하면 플러그인·클립·MIDI 없이 라이브 트랜스포트·트랙 상태만 제공합니다. `MARKER` 리전은 시작·끝 두 줄을 짝지어 하나로 합칩니다.
 - **Ableton**: `.als`에는 프로젝트 샘플레이트가 없어 `sample_rate_hz`가 null입니다. AbletonOSC는 별도 Remote Script 설치와 `AUDITORY_LINK_ABLETON_OSC=1` 설정이 필요하며, 라이브만 연결하면 플러그인·클립·MIDI·오토메이션·로케이터가 없습니다. 세션 클립 노트는 클립 내 상대 박입니다.

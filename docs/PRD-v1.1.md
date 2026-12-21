@@ -308,3 +308,33 @@ v0.6 계약(툴 9개·오류 코드·원음 승인·쿨다운·수신처 fail-cl
 - `MixAnalyzerTests` compare 2개: A(1 kHz L1.0/R0.5) vs B(250 Hz L0.5/R0.5) → LUFS·peak·headroom·clipped·balance·mid share·centroid·dominant_band changed·flags added/removed·delta=B−A 검증; 동일 분석 delta 0·무음 null 전파.
 - `ServerTests.testCompareRangesEndpointDeltaAndValidation`: 200 페이로드·버전 0.7·감사 로그·400/410·다른 수신처 410·capabilities.comparison.
 - MCP 통합 테스트: `tools/list` 10개, `compare_ranges` 호출(동일 구간 delta 0)·인자 누락 BAD_REQUEST. 헤드리스 E2E `ci_driver.py`: 툴 10개·compare 값 검증.
+
+## 15. v0.8 구현 변경점 (2026-12-21 · 8차 사이클 — Logic 타임라인 마커·비교 진단 플래그·톤 밸런스)
+
+v0.7 계약(툴 10개·오류 코드·원음 승인·쿨다운·수신처 fail-closed·0600)은 그대로 두고, Logic 곡 구조(마커·템포 변화)와 A/B 비교의 실전 해석(라우드니스 편향 가드·대역별 변화 진단 플래그)을 보강했다. 프로토콜 `0.8`, MCP `0.8.0`, 앱 `0.8.0`.
+
+### 15.1 Logic 타임라인 마커·템포 맵 (`DAWLogic.swift`)
+- ProjectData `qSvE`(파일 태그 `EvSq`) 시퀀스 classId `0x16`의 마커 이벤트(48 B, 선두 마커 `0x12`) — position u32@+4(38,400 틱 원점 → tick = position − 38,400), link u32@+0x10. 시퀀스 본문은 48×N + 16 B 꼬리.
+- 마커 이름은 같은 link를 가진 `qSxT`(파일 태그 `TxSq`) 레코드 헤더 +0x0A의 u16 link로 매칭하고, 페이로드의 Cocoa RTF(`{\rtf...}`)에서 `LogicRTFText.extract`가 텍스트를 추출한다(`\ansicpg949` CP949 `\'hh`, `\uN`, fonttbl/colortbl 등 무시 그룹 건너뜀).
+- `daw.markers[]`: `{id:"logic-marker-N", name, kind:"marker", position_beats(=tick/960), position_seconds(템포 맵 기준), end_beats:null, end_seconds:null, color:null}` — tick 오름차순, 최대 64개. 이름이 없으면 `Marker N`.
+- 템포 이벤트: `qSvE` classId `3`의 32 B 이벤트(선두 `0x60`, position@+4, BPM×10,000 u32@+0x10) → 2개 이상이면 `daw.tempo_map`(DAWTempoPoint: time_seconds·beat·bpm). 마커 `position_seconds`는 템포 맵으로 박→초 환산(단일 템포면 MetaData `BeatsPerMinute`).
+- 형식 불일치: 0x12로 시작하지만 본문 길이가 48 배수가 아니거나 중간 이벤트 마커가 다르면 `markerFormatUnexpected` → warning만 남기고 해석 가능한 마커 유지. 다른 이벤트 종류(예: `0x11`)로 시작하는 0x16 시퀀스는 조용히 무시. `LogicAdapter` 진단 `extracted`에 `markers`·`tempo_changes` 추가, `not_extracted`에서 `markers` 제거. `DAWDataCapabilities.logic`에 `markers`·`tempo_map` 추가.
+
+### 15.2 `compare_ranges` — 라우드니스 편향 가드·비교 진단 플래그 (`MixAnalyzer.swift`)
+- 신규 필드(모두 delta = B − A):
+  - `loudness_guard {delta_lufs, threshold_lu:1.5, mismatch, note}` — |ΔLUFS| ≥ 1.5 LU이면 `mismatch:true`. 밴드 energy/share·tone delta는 음량 차이를 포함하므로 음량 보정 관점으로 해석하도록 note에 명시.
+  - `comparison_flags[]`(결정론적 임계치): `loudness_mismatch`(|ΔLUFS|≥1.5 LU), `low_end_buildup`/`low_end_reduction`(Δ low=sub+bass share ≥+5/≤−5 pp), `mud_buildup`/`mud_reduction`(Δ low_mid share ≥+5/≤−5 pp), `harshness_shift`/`harshness_reduction`(Δ high=high_mid+presence share ≥+5/≤−5 pp), `air_gain`/`air_loss`(Δ air=brilliance+air share ≥+1/≤−1 pp), `headroom_loss`(Δheadroom_db≤−3 dB), `clipping_increase`(Δclipped_samples>0), `crest_reduction`(Δcrest_factor_db≤−2 dB), `mono_regression`(Δphase_correlation≤−0.15 또는 Δmono_sum_loss_db≤−1 dB), `stereo_balance_shift`(|Δstereo_balance_db|≥3 dB).
+  - `flag_notes{flag: 한 줄 설명}` — 발생한 플래그만.
+  - `tone_balance {low_share_pct, low_mid_share_pct, mid_share_pct, high_share_pct, air_share_pct}` 각 `{a,b,delta}` — 매크로 대역 share(합계 100 %).
+  - `summary` 보강: B의 low/mid/high 톤 비율, loudness_mismatch 경고 문구, `mix_flags: …`/`none` 추가.
+- `method.comparison_flags`·`method.tone_balance`·`method.loudness_guard`에 임계치·정의 명시. `get_capabilities.comparison.metrics`에 `tone_balance`·`comparison_flags`·`loudness_guard` 추가.
+
+### 15.3 `analyze_range` — 톤 밸런스 요약·다이나믹 힌트 (`MixAnalyzer.swift`)
+- `tone_balance {low_share_pct, low_mid_share_pct, mid_share_pct, high_share_pct, air_share_pct, tilt_db, definitions}` — 8밴드 share_pct의 매크로 묶음 합(low=sub+bass 20–250 Hz, low_mid 250–500, mid 500–2000, high=high_mid+presence 2–6 kHz, air=brilliance+air 6–20 kHz), `tilt_db = 10log10((high+air)/low)`.
+- `dynamics.loudness_range_hint_lu = momentary_max_lufs − integrated_lufs`(짧은 구간 다이나믹 힌트, EBU LRA 대체 아님).
+- `summary`에 `tone low/mid/high % (low/mid/high) · tilt X dB` 추가. `get_capabilities.analysis.metrics`에 `tone_balance` 추가.
+
+### 15.4 검증 기준 (테스트로 고정)
+- `LogicProjectDataMarkerTests` 4개: 마커 이벤트(정렬·link·tick)와 qSxT RTF 이름 매칭 + 0x11 다른 이벤트 무시, 형식 불일치 플래그, RTF CP949/`\uN`/공백 보존, 템포 맵 2개(110→55 BPM)에서 마커 박·초(beat 16 → 15.2727 s)와 `daw.markers`·`tempo_map` JSON.
+- `MixAnalyzerTests` v0.8 5개: analyze `tone_balance`·`loudness_range_hint_lu`, `loudness_mismatch` 가드(동일 구간은 플래그 없음·`mix_flags: none`), 밴드 빌드업 4종(low_end_buildup·mud_buildup·harshness_shift·air_gain), headroom_loss·clipping_increase·mono_regression, crest_reduction.
+- `ServerTests.testCompareRangesEndpointDeltaAndValidation`에 `loudness_guard`·`comparison_flags`·`flag_notes`·`tone_balance` 검증 추가. 헤드리스 E2E `ci_driver.py`에 analyze tone_balance·loudness_range_hint_lu, compare 동일 구간 `comparison_flags:[]`·`loudness_guard.mismatch:false`·`tone_balance`·summary `mix_flags: none` 확인 추가.
