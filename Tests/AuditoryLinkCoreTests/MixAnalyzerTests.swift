@@ -481,8 +481,8 @@ final class MixAnalyzerTests: XCTestCase {
         let (l, r) = sineSamples(frames: 48000, frequency: 1000, ampL: 0.5, ampR: 0.5)
         var analysis = MixAnalyzer.analyze(left: l, right: r, durationMs: 1000)
         analysis["tone_balance"] = [
-            "low_share_pct": 34.0, "low_mid_share_pct": 15.0, "mid_share_pct": 26.0,
-            "high_share_pct": 16.0, "air_share_pct": 9.0, "tilt_db": 10.0 * log10(25.0 / 34.0)
+            "low_share_pct": 26.0, "low_mid_share_pct": 15.0, "mid_share_pct": 28.0,
+            "high_share_pct": 18.0, "air_share_pct": 13.0, "tilt_db": 10.0 * log10(31.0 / 26.0)
         ] as [String: Any]
         analysis["loudness"] = ["integrated_lufs": -13.0]
         analysis["levels"] = ["crest_factor_db": 10.0]
