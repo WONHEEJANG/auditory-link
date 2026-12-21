@@ -16,7 +16,7 @@ struct AuditoryLinkMenuBarApp: App {
             MainWindowView()
                 .environmentObject(appState)
         }
-        .defaultSize(width: 720, height: 560)
+        .defaultSize(width: 780, height: 740)
         .windowResizability(.contentMinSize)
 
         MenuBarExtra {

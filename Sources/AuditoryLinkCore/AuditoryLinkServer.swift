@@ -44,6 +44,10 @@ public final class AuditoryLinkServer {
     public let dawManager: DAWManager
     /// Policy wall clock (approval TTL / cooldown). Injectable for tests.
     public let policyNow: () -> Date
+    /// v0.12: default reference audio file set from the main window (used when analyze/compare has
+    /// no `reference_path` argument). Persisted to reference.json (0600) in homeDirectory.
+    private var _defaultReference: ReferenceSelection? = nil
+    private let referenceLock = NSLock()
     public private(set) var port: UInt16 = 0
     public private(set) var captureState: CaptureState = .stopped
     public private(set) var currentSource: CaptureSourceInfo? = nil
@@ -82,6 +86,79 @@ public final class AuditoryLinkServer {
         self.engine.onEpochChanged = { [weak self] in
             self?.policy.cancelAll()
         }
+        self._defaultReference = AuditoryLinkServer.loadStoredReference(home: homeDirectory)
+    }
+
+    // MARK: - Default reference (v0.12)
+
+    public static let referenceFileName = "reference.json"
+
+    private static func referenceFileURL(home: URL) -> URL {
+        return home.appendingPathComponent(referenceFileName)
+    }
+
+    public static func loadStoredReference(home: URL) -> ReferenceSelection? {
+        let url = referenceFileURL(home: home)
+        guard let data = try? Data(contentsOf: url), let sel = try? JSONDecoder().decode(ReferenceSelection.self, from: data) else { return nil }
+        guard !sel.path.isEmpty else { return nil }
+        return sel
+    }
+
+    private func saveStoredReference() {
+        let url = AuditoryLinkServer.referenceFileURL(home: homeDirectory)
+        do {
+            if let sel = defaultReference {
+                try EndpointStore.ensureDirectory(home: homeDirectory)
+                let data = try JSONEncoder().encode(sel)
+                try data.write(to: url, options: .atomic)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            } else {
+                try? FileManager.default.removeItem(at: url)
+            }
+        } catch {
+            // best-effort persistence; the in-memory selection still applies
+        }
+    }
+
+    public var defaultReference: ReferenceSelection? {
+        referenceLock.lock()
+        defer { referenceLock.unlock() }
+        return _defaultReference
+    }
+
+    /// Validates and stores the default reference file (path expanded, extension allowlist, decodable).
+    @discardableResult
+    public func setDefaultReference(path: String, startSec: Double? = nil, endSec: Double? = nil) throws -> ReferenceSelection {
+        let url = try AudioFileLoader.validatePath(path)
+        if let s = startSec, (!s.isFinite || s < 0) {
+            throw AudioReferenceError.invalidRange("reference_start_sec는 0 이상이어야 합니다.")
+        }
+        if let e = endSec, (!e.isFinite || e <= (startSec ?? 0)) {
+            throw AudioReferenceError.invalidRange("reference_end_sec는 reference_start_sec보다 커야 합니다.")
+        }
+        // Decode-check the selected segment now so a broken file fails at selection time, not on the next MCP call.
+        _ = try AudioFileLoader.load(path: url.path, startSec: startSec, endSec: endSec)
+        let sel = ReferenceSelection(path: url.path, startSec: startSec, endSec: endSec)
+        referenceLock.lock()
+        _defaultReference = sel
+        referenceLock.unlock()
+        saveStoredReference()
+        return sel
+    }
+
+    public func clearDefaultReference() {
+        referenceLock.lock()
+        _defaultReference = nil
+        referenceLock.unlock()
+        saveStoredReference()
+    }
+
+    private func defaultReferenceJSON() -> Any {
+        guard let sel = defaultReference else { return NSNull() }
+        var obj: [String: Any] = ["file_name": URL(fileURLWithPath: sel.path).lastPathComponent]
+        if let s = sel.startSec { obj["start_sec"] = s } else { obj["start_sec"] = NSNull() }
+        if let e = sel.endSec { obj["end_sec"] = e } else { obj["end_sec"] = NSNull() }
+        return obj
     }
 
     // MARK: - Lifecycle
@@ -215,10 +292,12 @@ public final class AuditoryLinkServer {
                 return jsonResponse(200, try handleCompare(req, requestId: requestId, recipient: recipient), requestId)
             case ("POST", "/v1/stop"):
                 return jsonResponse(200, handleStop(requestId: requestId, recipient: recipient), requestId)
+            case ("POST", "/v1/reference"):
+                return jsonResponse(200, try handleReference(req, requestId: requestId, recipient: recipient), requestId)
             case ("POST", "/v1/consent/respond"):
                 return try handleConsentRespond(req, requestId: requestId)
             default:
-                let knownPaths = ["/v1/capabilities", "/v1/session", "/v1/track", "/v1/midi", "/v1/measure", "/v1/audio", "/v1/spectrogram", "/v1/analyze", "/v1/compare", "/v1/stop", "/v1/consent/respond"]
+                let knownPaths = ["/v1/capabilities", "/v1/session", "/v1/track", "/v1/midi", "/v1/measure", "/v1/audio", "/v1/spectrogram", "/v1/analyze", "/v1/compare", "/v1/stop", "/v1/reference", "/v1/consent/respond"]
                 if knownPaths.contains(req.path) {
                     throw ALError(.badRequest, "이 경로는 \(req.method) 메서드를 지원하지 않습니다.")
                 }
@@ -359,10 +438,11 @@ public final class AuditoryLinkServer {
                 "tool": "analyze_range",
                 "requires_approval": false,
                 "requires_range": true,
-                "metrics": ["levels", "dynamics", "stereo", "loudness", "spectrum", "tone_balance", "target_comparison", "actionable_hints", "flags"],
+                "metrics": ["levels", "dynamics", "stereo", "loudness", "spectrum", "tone_balance", "spectral_issues", "mono_compatibility", "reference_comparison", "target_comparison", "actionable_hints", "flags"],
                 "loudness_standard": "ITU-R BS.1770-4",
                 "fft_size": MixAnalyzer.fftSize,
                 "bands": MixAnalyzer.bands.map { ["id": $0.id, "hz_low": $0.hzLow, "hz_high": $0.hzHigh] as [String: Any] },
+                "third_octave_band_count": MixAnalyzer.thirdOctaveCenters.count,
                 "target_genre_arg": "target_genre",
                 "target_genres": MixAnalyzer.targetProfileIds,
                 "target_profiles": MixAnalyzer.targetProfilesJSON(),
@@ -373,12 +453,24 @@ public final class AuditoryLinkServer {
                 "tool": "compare_ranges",
                 "requires_approval": false,
                 "requires_ranges": ["range_id_a", "range_id_b"],
-                "metrics": ["loudness", "levels", "stereo", "spectrum", "tone_balance", "comparison_flags", "loudness_guard", "target_convergence", "flags"],
+                "metrics": ["loudness", "levels", "stereo", "spectrum", "tone_balance", "comparison_flags", "loudness_guard", "reference_comparison", "reference_convergence", "target_convergence", "flags"],
                 "delta": "b - a (candidate minus reference)",
                 "target_genre_arg": "target_genre",
                 "target_genres": MixAnalyzer.targetProfileIds,
                 "target_convergence_fields": ["genre", "display_name", "distance_a", "distance_b", "delta_distance", "converged", "improved_metrics", "regressed_metrics", "unchanged_metrics", "metric_distances", "summary"],
                 "target_convergence_note": "선택 인자 target_genre를 주면 장르 타깃 대비 A/B 거리(목표 지표별 범위 이탈량 ÷ 목표 범위 폭의 합, 무차원·작을수록 가까움)로 A→B 수렴 여부를 판정합니다. delta_distance = distance_b − distance_a (음수 = 가까워짐)."
+            ] as [String: Any],
+            "reference": [
+                "supported": true,
+                "arg": "reference_path",
+                "start_arg": "reference_start_sec",
+                "end_arg": "reference_end_sec",
+                "supported_extensions": AudioFileLoader.supportedExtensions.sorted(),
+                "max_duration_seconds": AudioFileLoader.maxReferenceSeconds,
+                "max_file_bytes": AudioFileLoader.maxFileBytes,
+                "requires_approval": false,
+                "note": "analyze_range·compare_ranges에 reference_path(WAV/AIFF/MP3/M4A/AAC/CAF/FLAC)를 주면 로컬 레퍼런스 구간(최대 30초)을 48 kHz 스테레오로 읽어 LUFS-매칭 8밴드·1/3옥타브 차이·다이내믹·스테레오 차이를 reference_comparison으로 반환합니다. 원음은 전송하지 않습니다. reference_path를 생략하면 메인 창에서 지정한 기본 레퍼런스가 있으면 사용합니다. compare_ranges에서는 reference_convergence(A→B가 레퍼런스에 가까워졌는지)도 반환합니다.",
+                "default_reference": defaultReferenceJSON()
             ] as [String: Any],
             "session_adapter": dawManager.capabilitiesJSON(),
             "client": [
@@ -813,6 +905,7 @@ public final class AuditoryLinkServer {
             }
             targetProfile = profile
         }
+        let refArgs = try parseReferenceArguments(body)
         let record: RangeRecord
         do {
             record = try engine.validateRange(sessionId: sessionId, rangeId: rangeId, recipient: recipient)
@@ -824,7 +917,6 @@ public final class AuditoryLinkServer {
             throw ALError(.staleRange, "구간 오디오가 더 이상 버퍼에 없습니다. 새로 측정하세요.", details: ["reason": "range_unavailable"])
         }
         let analysis = MixAnalyzer.analyze(left: data.left, right: data.right, sampleRate: ALSampleRate, durationMs: record.durationMs, targetGenre: targetProfile?.id)
-        audit.log(event: "request", tool: "analyze_range", recipient: recipient, requestId: requestId, durationMs: record.durationMs, result: "ok")
         var obj: [String: Any] = [
             "version": ALVersion,
             "request_id": requestId,
@@ -834,6 +926,20 @@ public final class AuditoryLinkServer {
             "snapshot_id": record.snapshotId
         ]
         for (key, value) in analysis { obj[key] = value }
+        if let resolved = resolveReference(refArgs) {
+            do {
+                let ref = try loadReferenceAnalysis(resolved.selection, source: resolved.source)
+                let refComp = MixAnalyzer.referenceComparison(mix: analysis, reference: ref.analysis, referenceInfo: ref.info)
+                obj["reference_comparison"] = refComp
+                if let refSummary = refComp["summary"] as? String, let base = obj["summary"] as? String {
+                    obj["summary"] = base + " · " + refSummary
+                }
+            } catch let error as ALError {
+                audit.log(event: "request", tool: "analyze_range", recipient: recipient, requestId: requestId, result: "error", reason: "reference_error", errorCode: error.code.rawValue)
+                throw error
+            }
+        }
+        audit.log(event: "request", tool: "analyze_range", recipient: recipient, requestId: requestId, durationMs: record.durationMs, result: "ok")
         return obj
     }
 
@@ -858,6 +964,7 @@ public final class AuditoryLinkServer {
             }
             targetProfile = profile
         }
+        let refArgs = try parseReferenceArguments(body)
         let recA: RangeRecord
         let recB: RangeRecord
         do {
@@ -876,7 +983,6 @@ public final class AuditoryLinkServer {
         let analysisA = MixAnalyzer.analyze(left: dataA.left, right: dataA.right, sampleRate: ALSampleRate, durationMs: recA.durationMs)
         let analysisB = MixAnalyzer.analyze(left: dataB.left, right: dataB.right, sampleRate: ALSampleRate, durationMs: recB.durationMs)
         let comparison = MixAnalyzer.compare(a: analysisA, b: analysisB, targetGenre: targetProfile?.id)
-        audit.log(event: "request", tool: "compare_ranges", recipient: recipient, requestId: requestId, durationMs: recA.durationMs, result: "ok")
         var obj: [String: Any] = [
             "version": ALVersion,
             "request_id": requestId,
@@ -894,10 +1000,159 @@ public final class AuditoryLinkServer {
                 "pass_id": recB.passId,
                 "snapshot_id": recB.snapshotId
             ] as [String: Any],
-            "note": "A=기준(reference), B=비교 대상(candidate). 모든 delta는 B − A입니다. 파생 측정이라 원음 승인이 필요 없습니다. body에 선택 target_genre를 주면 target_convergence{genre, distance_a, distance_b, delta_distance, converged, improved_metrics, regressed_metrics, summary}가 추가됩니다."
+            "note": "A=기준(reference), B=비교 대상(candidate). 모든 delta는 B − A입니다. 파생 측정이라 원음 승인이 필요 없습니다. body에 선택 target_genre를 주면 target_convergence{genre, distance_a, distance_b, delta_distance, converged, improved_metrics, regressed_metrics, summary}가 추가됩니다. body에 reference_path(reference_start_sec·reference_end_sec) 또는 기본 레퍼런스가 있으면 B의 reference_comparison과 A→B reference_convergence가 추가됩니다."
         ]
         for (key, value) in comparison { obj[key] = value }
+        if let resolved = resolveReference(refArgs) {
+            do {
+                let ref = try loadReferenceAnalysis(resolved.selection, source: resolved.source)
+                let refComp = MixAnalyzer.referenceComparison(mix: analysisB, reference: ref.analysis, referenceInfo: ref.info)
+                let refConv = MixAnalyzer.referenceConvergence(a: analysisA, b: analysisB, reference: ref.analysis, referenceInfo: ref.info)
+                obj["reference_comparison"] = refComp
+                obj["reference_convergence"] = refConv
+                if let base = obj["summary"] as? String {
+                    var extra = base
+                    if let s = refComp["summary"] as? String { extra += " · " + s }
+                    if let c = refConv["summary"] as? String { extra += " · " + c }
+                    obj["summary"] = extra
+                }
+            } catch let error as ALError {
+                audit.log(event: "request", tool: "compare_ranges", recipient: recipient, requestId: requestId, result: "error", reason: "reference_error", errorCode: error.code.rawValue)
+                throw error
+            }
+        }
+        audit.log(event: "request", tool: "compare_ranges", recipient: recipient, requestId: requestId, durationMs: recA.durationMs, result: "ok")
         return obj
+    }
+
+    // MARK: - Reference (v0.12)
+
+    private struct ReferenceArgs {
+        var path: String?
+        var startSec: Double?
+        var endSec: Double?
+    }
+
+    private func parseReferenceArguments(_ body: [String: Any]) throws -> ReferenceArgs {
+        var args = ReferenceArgs(path: nil, startSec: nil, endSec: nil)
+        if let rawPath = body["reference_path"], !(rawPath is NSNull) {
+            guard let s = rawPath as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ALError(.badRequest, "reference_path는 비어 있지 않은 문자열(로컬 오디오 파일 경로)이어야 합니다.")
+            }
+            args.path = s
+        }
+        for key in ["reference_start_sec", "reference_end_sec"] {
+            guard let raw = body[key], !(raw is NSNull) else { continue }
+            if raw is Bool {
+                throw ALError(.badRequest, "\(key)는 숫자(초)여야 합니다.")
+            }
+            guard let v = doubleValue(raw), v.isFinite else {
+                throw ALError(.badRequest, "\(key)는 숫자(초)여야 합니다.")
+            }
+            if key == "reference_start_sec" { args.startSec = v } else { args.endSec = v }
+        }
+        if let s = args.startSec, s < 0 {
+            throw ALError(.badRequest, "reference_start_sec는 0 이상이어야 합니다.", details: ["reference_start_sec": s])
+        }
+        if let s = args.startSec, let e = args.endSec, e <= s {
+            throw ALError(.badRequest, "reference_end_sec는 reference_start_sec보다 커야 합니다.", details: ["reference_start_sec": s, "reference_end_sec": e])
+        }
+        if (args.startSec != nil || args.endSec != nil) && args.path == nil && defaultReference == nil {
+            throw ALError(.badRequest, "reference_start_sec/reference_end_sec를 쓰려면 reference_path(또는 메인 창의 기본 레퍼런스)가 필요합니다.")
+        }
+        return args
+    }
+
+    private func resolveReference(_ args: ReferenceArgs) -> (selection: ReferenceSelection, source: String)? {
+        if let path = args.path {
+            return (ReferenceSelection(path: path, startSec: args.startSec, endSec: args.endSec), "argument")
+        }
+        if let def = defaultReference {
+            return (ReferenceSelection(path: def.path, startSec: args.startSec ?? def.startSec, endSec: args.endSec ?? def.endSec), "default")
+        }
+        return nil
+    }
+
+    private func loadReferenceAnalysis(_ selection: ReferenceSelection, source: String) throws -> (analysis: [String: Any], info: [String: Any]) {
+        do {
+            let loaded = try AudioFileLoader.load(path: selection.path, startSec: selection.startSec, endSec: selection.endSec)
+            let durationMs = loaded.durationMs
+            let analysis = MixAnalyzer.analyze(left: loaded.left, right: loaded.right, sampleRate: ALSampleRate, durationMs: durationMs)
+            let flags = analysis["flags"] as? [String] ?? []
+            if flags.contains("silent_range") {
+                throw AudioReferenceError.empty("레퍼런스 구간이 무음입니다.")
+            }
+            let url = URL(fileURLWithPath: selection.path)
+            let info: [String: Any] = [
+                "file_name": url.lastPathComponent,
+                "extension": url.pathExtension.lowercased(),
+                "source": source,
+                "start_sec": alRound(loaded.startSec, 3),
+                "end_sec": alRound(loaded.endSec, 3),
+                "duration_ms": durationMs,
+                "frame_count": loaded.frameCount,
+                "sample_rate_hz": ALSampleRate,
+                "source_sample_rate_hz": alRound(loaded.sourceSampleRate, 1),
+                "source_channels": loaded.sourceChannels,
+                "resampled": loaded.resampled,
+                "truncated_to_max_seconds": loaded.truncatedToMaxSeconds,
+                "file_duration_sec": alRound(loaded.fileDurationSec, 3),
+                "file_size_bytes": loaded.fileSizeBytes,
+                "requires_approval": false
+            ]
+            return (analysis, info)
+        } catch let e as AudioReferenceError {
+            throw mapReferenceError(e)
+        }
+    }
+
+    private func mapReferenceError(_ e: AudioReferenceError) -> ALError {
+        switch e {
+        case .notFound: return ALError(.notFound, e.message, details: ["reason": e.code])
+        case .unsupportedFormat, .decodeFailed: return ALError(.unsupported, e.message, details: ["reason": e.code])
+        case .tooLarge: return ALError(.tooLarge, e.message, details: ["reason": e.code])
+        case .invalidRange, .empty: return ALError(.badRequest, e.message, details: ["reason": e.code])
+        }
+    }
+
+    private func handleReference(_ req: HTTPRequest, requestId: String, recipient: String) throws -> [String: Any] {
+        let body = try parseBody(req.body)
+        if let clear = body["clear"] as? Bool, clear {
+            clearDefaultReference()
+            audit.log(event: "request", tool: "set_reference", recipient: recipient, requestId: requestId, result: "ok", reason: "cleared")
+            return [
+                "version": ALVersion,
+                "request_id": requestId,
+                "cleared": true,
+                "active_default": NSNull()
+            ]
+        }
+        guard let rawPath = body["path"], let path = rawPath as? String, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ALError(.badRequest, "path(로컬 오디오 파일 경로) 또는 clear:true가 필요합니다.")
+        }
+        var startSec: Double? = nil
+        var endSec: Double? = nil
+        if let raw = body["start_sec"], !(raw is NSNull) {
+            guard let v = doubleValue(raw), v.isFinite else { throw ALError(.badRequest, "start_sec는 숫자(초)여야 합니다.") }
+            startSec = v
+        }
+        if let raw = body["end_sec"], !(raw is NSNull) {
+            guard let v = doubleValue(raw), v.isFinite else { throw ALError(.badRequest, "end_sec는 숫자(초)여야 합니다.") }
+            endSec = v
+        }
+        do {
+            _ = try setDefaultReference(path: path, startSec: startSec, endSec: endSec)
+        } catch let e as AudioReferenceError {
+            audit.log(event: "request", tool: "set_reference", recipient: recipient, requestId: requestId, result: "error", reason: "reference_error", errorCode: mapReferenceError(e).code.rawValue)
+            throw mapReferenceError(e)
+        }
+        audit.log(event: "request", tool: "set_reference", recipient: recipient, requestId: requestId, result: "ok")
+        return [
+            "version": ALVersion,
+            "request_id": requestId,
+            "set": true,
+            "active_default": defaultReferenceJSON()
+        ]
     }
 
     private func handleStop(requestId: String, recipient: String) -> [String: Any] {
