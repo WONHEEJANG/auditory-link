@@ -34,6 +34,9 @@ final class AppState: ObservableObject {
     @Published var recipientRegistry: RecipientRegistry = RecipientRegistry()
     @Published var newRecipientAlias: String = ""
     @Published var recipientNotice: String? = nil
+    // v0.7: menu bar diagnostics section (also copied to clipboard for support/doctor).
+    @Published var diagnosticsLines: [String] = []
+    @Published var diagnosticsCopied: Bool = false
 
     let homeDirectory: URL
     var server: AuditoryLinkServer?
@@ -315,6 +318,61 @@ final class AppState: ObservableObject {
 
     func denyPending(_ approvalId: String) {
         _ = server?.resolveConsent(approvalId: approvalId, decision: .deny)
+    }
+
+    // MARK: - Diagnostics (v0.7)
+
+    /// Rebuilds the compact diagnostics shown in the menu bar (called when the menu opens).
+    func refreshDiagnostics() {
+        guard let server = server else {
+            diagnosticsLines = ["로컬 서버가 시작되지 않았습니다: \(lastError ?? "원인 불명")"]
+            return
+        }
+        var lines: [String] = []
+        let stateLabel: String
+        switch displayState {
+        case .capturing: stateLabel = "capturing(수집 중)"
+        case .waitingPermission: stateLabel = "waiting_permission(권한 필요)"
+        case .stopped: stateLabel = "stopped(중지)"
+        case .starting: stateLabel = "starting(준비 중)"
+        case .error: stateLabel = "error(오류)"
+        }
+        lines.append("상태: \(stateLabel) · 48 kHz 2ch\(resampled ? " (리샘플)" : "")")
+        lines.append("소스: \(sourceName)")
+        lines.append("정책: \(policyMode == .measureOnly ? "measure_only(원음 차단)" : "approval_required(원음 1회 승인)")")
+        let endpointURL = EndpointStore.endpointURL(home: homeDirectory)
+        var endpointNote = "파일 없음"
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: endpointURL.path), let perms = attrs[.posixPermissions] as? NSNumber {
+            endpointNote = String(format: "%04o", perms.intValue)
+        }
+        lines.append("엔드포인트: \(endpointText) · endpoint.json \(endpointNote)")
+        let eval = server.dawManager.evaluate()
+        if let session = eval.session, let probe = eval.activeProbe {
+            var daw = "\(probe.name) (\(probe.id)) · \(session.projectName ?? "?")"
+            if let key = session.keySignature { daw += " · key \(key)" }
+            daw += " · \(session.tracks.count)트랙"
+            let names = session.tracks.prefix(4).map { $0.name }.joined(separator: ", ")
+            if !names.isEmpty { daw += " · \(names)\(session.tracks.count > 4 ? " …" : "")" }
+            lines.append("DAW: \(daw)")
+        } else {
+            let activeStates = eval.probes.map { "\($0.id)=\($0.state)" }.joined(separator: ", ")
+            lines.append("DAW: 미연결 — 별칭(Main Mix)만 제공 · \(activeStates)")
+        }
+        lines.append("수신처: 등록 \(recipientRegistry.registered.count)개 · \(recipientRegistry.requireRegistered ? "등록만 허용" : "모든 별칭 허용")")
+        if let pending = approval {
+            lines.append("원음 승인 대기: \(pending.request.recipient) · \(pending.remainingSeconds())초 남음")
+        }
+        diagnosticsLines = lines
+        diagnosticsCopied = false
+    }
+
+    func diagnoseAndCopy() {
+        refreshDiagnostics()
+        let report = "Auditory Link 진단 (v\(ALVersion))\n" + diagnosticsLines.map { "- " + $0 }.joined(separator: "\n") + "\n\n상세 점검: 터미널에서 `auditory-link-mcp --doctor`를 실행하세요."
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(report, forType: .string)
+        diagnosticsCopied = true
     }
 
     // MARK: - Meter timer

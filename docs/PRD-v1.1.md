@@ -273,3 +273,38 @@ v0.5 계약(툴 8개·오류 코드·원음 승인·쿨다운·수신처 fail-cl
 - `MCPConfigSnippets`(Core): Claude Desktop용 `mcpServers.auditory-link` JSON, Codex용 `[mcp_servers.auditory-link]` TOML, 기타 클라이언트용 JSON을 현재 번들 경로(`/Applications/AuditoryLink.app/Contents/MacOS/auditory-link-mcp`)로 생성.
 - 메뉴막대 팝오버 "MCP 연결" 섹션: `Claude Desktop` · `Codex` · `기타 JSON` 버튼 → 클립보드 복사 + "복사됨" 표시, 설정 파일 경로(`~/Library/Application Support/Claude/claude_desktop_config.json`, `~/.codex/config.toml`) 안내.
 - `MCPConfigSnippetsTests` 3개(JSON 파싱·명령 경로·수신처 환경변수, TOML 섹션·경로).
+
+## 14. v0.7 구현 변경점 (2026-12-21 · 7차 사이클 — Logic 맥락 보강·A/B 비교·자가 진단)
+
+v0.6 계약(툴 9개·오류 코드·원음 승인·쿨다운·수신처 fail-closed·0600)은 그대로 두고, 실사용 Logic 프로젝트의 맥락 부족·믹스 A/B 비교 수요·연결 실패 시 진단 부재를 해결했다. 프로토콜 `0.7`, MCP `0.7.0`, 앱 `0.7.0`.
+
+### 14.1 Logic Pro 프로젝트 맥락 보강 (`DAWLogic.swift`, `DAWModels.swift`)
+- **문제**: Logic Pro 13.0.1은 `DisplayState.plist`에 트랙 이름을 저장하지 않는다(표시는 화면/스크린셋 상태만). 기존 파서는 `Track 1..N` 자리표시 + warning만 냈다. 실사용 `Nacre.logicx`(8트랙)에서 `Track 1..8`이 나와 "보컬/베이스 밸런스" 같은 질문에 답할 수 없었다.
+- **ProjectData 읽기 전용 파서(`LogicProjectDataParser`)**:
+  - 파일 = 24 B 헤더(`23 47 C0 AB` 매직) + 36 B 헤더 레코드의 연속. 레코드: 태그 4 B(파일에는 역순 저장, 예 `qeSM`→읽을 때 `MSeq`), classId u16@+6, payloadSize u32@+0x1C, 페이로드는 +0x24부터. 레코드 워크가 파일 끝에 정확히 닿아야 `formatValid:true`.
+  - **트랙 이름**: `MSeq` 레코드 중 classId `0x17`(노트 시퀀스)의 이름 필드(record+0x34: u16 길이 + UTF-8, 최대 400 B, NFC 정규화)를 순서대로 수집. 컨테이너/자리표시 이름(`Track Automation Root Folder`, `Track Alternatives`, `Global Harmonies`, `Automation`/`오토 메이션`/`オートメーション`, `Trash`/`휴지통`, `Untitled`/`무제`)과 연속 중복은 제외. 최대 64개.
+  - **믹서 채널 스트립**: `AuCO` 레코드 record+0x61의 NUL 종료 이름(최대 32 B)을 중복 제거해 수집(`daw.mixer_strips`, 최대 64개).
+  - **키**: `MetaData.plist` `SongKey`+`SongGenderKey` → `daw.key_signature`(예: `"F minor"`).
+  - DisplayState에서 이름을 찾으면 기존처럼 우선 사용(구버전 호환). 못 찾으면 ProjectData 이름을 사용하고, 둘 다 없으면 기존 자리표시+warning. `NumberOfTracks`와 이름 수가 다르면 warning 후 이름 목록 우선. `formatValid:false`/해석 실패/과대 파일(>64 MiB)은 세션을 실패시키지 않고 warning만 남긴다. 원본은 절대 쓰지 않는다.
+- 세션 JSON에 `daw.key_signature`, `daw.mixer_strips` 추가. `LogicAdapter` 진단 `extracted`에 `key_signature`·`mixer_strips`, `not_extracted`에 `markers` 명시.
+- 실사용 `Nacre.logicx` 검증: 트랙 이름 8개(`Smoked organ`, `Upright bass`, `Blue velvet`, `Vibraphone`, `Chamber strings`, `Wah clavinet`, `Night kit`, `Celesta`), `key_signature:"F minor"`, 믹서 스트립(`Audio 1..3`, `Input 1..2`, `Aux 1..`, `Inst 1..` …).
+
+### 14.2 A/B 비교 툴 `compare_ranges` (MCP 툴 10개, HTTP `POST /v1/compare`)
+- 입력: `session_id`, `range_id_a`(기준 A), `range_id_b`(비교 대상 B) — 모두 필수. 같은 수신처·회차의 유효한 `range_id` 두 개(`validateRange`), 아니면 410 `STALE_RANGE`; 누락 400 `BAD_REQUEST`.
+- 응답: `version:"0.7"`, `request_id`, `session_id`, `requires_approval:false`, `range_a{range_id,duration_ms,pass_id,snapshot_id}`, `range_b{…}`, `note`, `summary`, `method`.
+  - 모든 수치 지표는 `{a, b, delta}`(delta = **B − A**, 어느 한쪽이 null이면 delta null): `loudness.integrated_lufs`·`momentary_max_lufs`; `levels.peak_dbfs_max`·`rms_dbfs_overall`·`crest_factor_db`·`headroom_db`·`clipped_samples`; `stereo.phase_correlation`·`mono_sum_loss_db`·`stereo_balance_db`·`side_mid_ratio_db`; `spectrum.centroid_hz`.
+  - `spectrum.dominant_band{a,b,changed}`, `spectrum.bands[8]{id, energy_dbfs{a,b,delta}, share_pct{a,b,delta}}`.
+  - `flags{a,b,added,removed}`, `warnings`, `method{delta:"b - a (candidate minus reference)", …}`.
+- 승인 불요(파생 측정)·`measure_only` 허용·감사 로그는 메타만(`tool:"compare_ranges"`). `get_capabilities.comparison{supported, tool:"compare_ranges", requires_approval:false, requires_ranges, metrics, delta}`.
+
+### 14.3 자가 진단 `auditory-link-mcp --doctor` + 메뉴막대 진단 (`Doctor.swift`, `main.swift`, `AppState.swift`, `MenuBarView.swift`)
+- `MCPDoctor.run(...)` 점검 순서: ① `endpoint.json` 존재 — 0600 권한 — 디코드(없음/권한 넓음/손상 → FAIL + 안내) ② 앱 pid 생존(`kill(pid,0)`) ③ `GET /v1/capabilities` (연결 실패/401·403/비200 → FAIL) ④ `capture` 상태(`capturing` OK, `stopped`·`waiting_permission`·기타 FAIL + 권한/재개 안내; 소스·샘플레이트·버퍼 ms 표시) ⑤ 공유 정책(`measure_only`/`approval_required`) ⑥ `pending_approval`/`approval_cooldown` → WARN(+남은 초) ⑦ DAW 어댑터 연결(`active_adapter`·`connected_adapter`·`project_path`) 또는 미연결 INFO(어댑터별 state) ⑧ Claude Desktop(`~/Library/Application Support/Claude/claude_desktop_config.json`)·Codex(`~/.codex/config.toml`)에서 `auditory-link` 검색(INFO).
+- 출력: `[OK]/[WARN]/[FAIL]/[INFO]` 표 + 결과 요약 + 실패·경고 항목의 `hint`를 모은 **해결 가이드**. 오류(FAIL)가 있으면 종료 코드 1, 없으면 0.
+- 메뉴막대 \"자가 진단\" 섹션: 상태·소스·정책·엔드포인트(0600)·DAW 어댑터(트랙 이름·키 포함)·수신처·승인 대기를 표시하고 \"진단 복사\" 버튼(클립보드 복사). 메뉴를 열 때마다 갱신(`onAppear`).
+
+### 14.4 검증 기준 (테스트로 고정)
+- `LogicProjectDataTests` 4개: 레코드 합성(역순 태그·payloadSize)으로 트랙 이름 추출·컨테이너 필터·믹서 스트립·`noteSequenceCount`·`formatValid`, 잘못된 매직 nil, 잘린 레코드 `formatValid:false`(앞선 이름은 유지), `.logicx` 번들에 ProjectData를 넣어 `LogicProjectParser`가 이름·키·믹서 스트립·`daw.key_signature`·`daw.mixer_strips`를 내는지.
+- `MCPDoctorTests` 6개: endpoint 없음 FAIL+가이드, 정상 구성 전부 OK(헤더 Bearer·수신처 포함), 401/stopped FAIL, 승인 대기 WARN(남은 초), 0644 권한 FAIL, 전송 오류 FAIL.
+- `MixAnalyzerTests` compare 2개: A(1 kHz L1.0/R0.5) vs B(250 Hz L0.5/R0.5) → LUFS·peak·headroom·clipped·balance·mid share·centroid·dominant_band changed·flags added/removed·delta=B−A 검증; 동일 분석 delta 0·무음 null 전파.
+- `ServerTests.testCompareRangesEndpointDeltaAndValidation`: 200 페이로드·버전 0.7·감사 로그·400/410·다른 수신처 410·capabilities.comparison.
+- MCP 통합 테스트: `tools/list` 10개, `compare_ranges` 호출(동일 구간 delta 0)·인자 누락 BAD_REQUEST. 헤드리스 E2E `ci_driver.py`: 툴 10개·compare 값 검증.

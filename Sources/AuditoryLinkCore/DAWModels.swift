@@ -968,8 +968,12 @@ public struct DAWSession: Equatable {
     public var mediaFilesTruncated: Bool?
     /// v0.5: summaries of Standard MIDI Files found inside a `.logicx` bundle.
     public var bundledMidi: [DAWBundledMidi]?
+    /// v0.7: project key signature (Logic MetaData.plist SongKey + SongGenderKey), e.g. "F minor".
+    public var keySignature: String?
+    /// v0.7: mixer channel-strip names from Logic ProjectData (Audio 1, Input 1, Aux 1, ...).
+    public var mixerStrips: [String]?
 
-    public init(adapterId: String, dawName: String, dawVersion: String? = nil, source: String, live: Bool = false, projectName: String? = nil, projectPath: String? = nil, projectFormat: String? = nil, tempoBpm: Double? = nil, timeSignature: DAWTimeSignature? = nil, sampleRateHz: Double? = nil, playhead: DAWPlayhead? = nil, selection: DAWRange? = nil, loop: DAWLoopInfo? = nil, markers: [DAWMarker] = [], master: DAWTrack? = nil, tracks: [DAWTrack] = [], transport: DAWTransportInfo? = nil, warnings: [String] = [], tempoMap: [DAWTempoPoint] = [], mediaFiles: [DAWMediaFile]? = nil, mediaFilesTruncated: Bool? = nil, bundledMidi: [DAWBundledMidi]? = nil) {
+    public init(adapterId: String, dawName: String, dawVersion: String? = nil, source: String, live: Bool = false, projectName: String? = nil, projectPath: String? = nil, projectFormat: String? = nil, tempoBpm: Double? = nil, timeSignature: DAWTimeSignature? = nil, sampleRateHz: Double? = nil, playhead: DAWPlayhead? = nil, selection: DAWRange? = nil, loop: DAWLoopInfo? = nil, markers: [DAWMarker] = [], master: DAWTrack? = nil, tracks: [DAWTrack] = [], transport: DAWTransportInfo? = nil, warnings: [String] = [], tempoMap: [DAWTempoPoint] = [], mediaFiles: [DAWMediaFile]? = nil, mediaFilesTruncated: Bool? = nil, bundledMidi: [DAWBundledMidi]? = nil, keySignature: String? = nil, mixerStrips: [String]? = nil) {
         self.adapterId = adapterId
         self.dawName = dawName
         self.dawVersion = dawVersion
@@ -993,6 +997,8 @@ public struct DAWSession: Equatable {
         self.mediaFiles = mediaFiles
         self.mediaFilesTruncated = mediaFilesTruncated
         self.bundledMidi = bundledMidi
+        self.keySignature = keySignature
+        self.mixerStrips = mixerStrips
     }
 
     public func beats(fromSeconds seconds: Double) -> Double? {
@@ -1039,6 +1045,8 @@ public struct DAWSession: Equatable {
         obj["project_path"] = projectPath ?? NSNull()
         obj["format"] = projectFormat ?? NSNull()
         obj["tempo_bpm"] = tempoBpm.map { alRound($0, 4) as Any } ?? NSNull()
+        obj["key_signature"] = keySignature ?? NSNull()
+        obj["mixer_strips"] = mixerStrips ?? NSNull()
         obj["tempo_map"] = tempoMap.isEmpty ? NSNull() : tempoMap.map { $0.jsonObject }
         obj["time_signature"] = timeSignature?.jsonObject ?? NSNull()
         obj["sample_rate_hz"] = sampleRateHz.map { alRound($0, 2) as Any } ?? NSNull()

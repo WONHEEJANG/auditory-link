@@ -28,6 +28,7 @@ struct MenuBarView: View {
             mcpSetupSection
             sourcePicker
             statusDetailRow
+            diagnosticsSection
             buttons
             Divider().opacity(0.25)
             footer
@@ -36,6 +37,27 @@ struct MenuBarView: View {
         .frame(width: 348)
         .background(Color(red: 0.075, green: 0.08, blue: 0.10))
         .preferredColorScheme(.dark)
+        .onAppear { app.refreshDiagnostics() }
+    }
+
+    private var diagnosticsSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("자가 진단")
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.5))
+                Spacer()
+                Button(app.diagnosticsCopied ? "복사됨" : "진단 복사") { app.diagnoseAndCopy() }
+                    .controlSize(.mini)
+                    .accessibilityIdentifier("diagnostics-copy")
+            }
+            ForEach(app.diagnosticsLines, id: \.self) { line in
+                Text(line)
+                    .font(.system(size: 10))
+                    .foregroundColor(.white.opacity(0.65))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private var header: some View {

@@ -1,4 +1,4 @@
-# MCP 설정 가이드 — Auditory Link v0.6
+# MCP 설정 가이드 — Auditory Link v0.7
 
 `auditory-link-mcp`는 stdio(줄 단위 JSON-RPC 2.0) MCP 서버입니다. 실행 중인 Auditory Link 앱의
 `~/Library/Application Support/AuditoryLink/endpoint.json`(0600)을 읽어 `127.0.0.1`의 로컬 HTTP API에
@@ -14,6 +14,7 @@ Bearer 토큰으로 프록시합니다. 앱이 꺼져 있으면 툴 호출은 `i
   - `AUDITORY_LINK_DEBUG=1` — 진단 로그를 stderr로.
   - DAW 데이터는 앱(`AuditoryLink`) 쪽 설정을 따릅니다: `AUDITORY_LINK_DAW_PROJECT`(예: `/path/song.rpp`·`song.als`·`Song.logicx`), `AUDITORY_LINK_DAW_ADAPTER`, `AUDITORY_LINK_REAPER_WEB_URL`/`_PORT`, `AUDITORY_LINK_ABLETON_OSC=1`, `AUDITORY_LINK_PTSL_BRIDGE`, 또는 `~/Library/Application Support/AuditoryLink/daw.json`. MCP 프로세스 자체는 별도 설정이 필요 없고, 앱이 실행 중이면 같은 로컬 API(`/v1/session`, `/v1/track`, `/v1/midi`)를 통해 자동으로 전달됩니다.
 - `auditory-link-mcp --version` / `--help`로 버전·사용법 확인.
+- **연결이 안 될 때**: `auditory-link-mcp --doctor`를 실행하면 `endpoint.json`(존재·0600)·앱 프로세스·HTTP API·캡처 상태/권한·공유 정책·승인 대기·DAW 어댑터·MCP 클라이언트 설정을 표로 점검하고 해결 가이드를 출력합니다(오류 시 종료 코드 1). 메뉴막대 앱의 "자가 진단" 섹션과 "진단 복사" 버튼도 같은 요약을 보여줍니다.
 
 ## Claude Desktop
 
@@ -31,7 +32,7 @@ Bearer 토큰으로 프록시합니다. 앱이 꺼져 있으면 툴 호출은 `i
 ```
 
 저장 후 Claude Desktop을 완전히 종료(Cmd+Q)했다가 다시 엽니다. 대화 입력창의 도구 아이콘에서
-`get_capabilities`, `get_session`, `get_track_detail`, `get_midi_notes`, `measure_range`, `analyze_range`, `get_audio`, `get_spectrogram`, `stop_and_clear` 9개 툴이 보이면 연결된 것입니다.
+`get_capabilities`, `get_session`, `get_track_detail`, `get_midi_notes`, `measure_range`, `analyze_range`, `compare_ranges`, `get_audio`, `get_spectrogram`, `stop_and_clear` 10개 툴이 보이면 연결된 것입니다.
 
 ## Codex CLI
 

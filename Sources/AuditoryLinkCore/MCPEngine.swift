@@ -65,7 +65,7 @@ public final class URLSessionTransport: HTTPTransport {
 /// loopback HTTP API using the per-install token from endpoint.json.
 public final class MCPEngine {
     public static let serverName = "auditory-link"
-    public static let serverVersion = "0.6.0"
+    public static let serverVersion = "0.7.0"
     public static let supportedProtocolVersions = ["2024-11-05", "2025-03-26", "2025-06-18"]
     public static let latestProtocolVersion = "2025-06-18"
 
@@ -123,7 +123,7 @@ public final class MCPEngine {
                 "protocolVersion": negotiatedProtocolVersion,
                 "capabilities": ["tools": ["listChanged": false]],
                 "serverInfo": ["name": MCPEngine.serverName, "version": MCPEngine.serverVersion],
-                "instructions": "Auditory Link는 DAW의 최근 오디오(측정값·스펙트로그램·승인된 원음)와 DAW 세션 데이터를 기존 AI 에이전트에 전달하는 로컬 MCP 서버입니다. 순서: get_capabilities → get_session(detail=\"summary\"|\"full\", track_ids 선택) → (필요 시) get_track_detail / get_midi_notes → measure_range → analyze_range(믹스 진단: 클리핑/헤드룸·크레스트·모노 위상 상관·스테레오 밸런스·LUFS 라우드니스·8밴드 스펙트럼 밸런스·플래그, 승인 불요) → get_spectrogram 또는 get_audio. get_session은 DAW 어댑터가 연결되면 세션 전역(DAW·프로젝트·템포·박자표·샘플레이트·플레이헤드·선택 구간·루프·마커·마스터 버스)과 트랙 목록(id·이름·유형·음소거·솔로·암·볼륨 dB·팬·색·입출력 라우팅·플러그인·센드·클립)을 반환합니다. detail=\"full\"은 플러그인 체인/파라미터·센드·클립을 포함하고, get_track_detail은 한 트랙의 플러그인 파라미터·오토메이션 커브·클립·선택적 MIDI 노트를, get_midi_notes는 [pitch, velocity, startBeat, durationBeats, channel] 배열을 반환합니다. DAW 어댑터가 없으면 트랙은 Main Mix 별칭 1개이고 상세 툴은 UNSUPPORTED를 반환합니다. get_audio(원음 WAV)는 사용자의 1회 승인이 필요하며, 승인 전 호출은 isError:true와 error.code=APPROVAL_PENDING을 반환합니다. 사용자가 앱 승인 창에서 허용한 뒤 30초 안에 같은 인자로 다시 호출하세요. 승인 요청이 만료되거나 거절되면 같은 수신처·세션은 60초 쿨다운에 들어가, 그 동안 get_audio는 새 승인 창 없이 POLICY_DENIED(reason=approval_cooldown, retry_after_seconds 포함)를 반환하므로 retry_after_seconds 뒤에 다시 시도하세요. 오류 코드: NO_SIGNAL, NOT_ENOUGH_AUDIO, STALE_RANGE, POLICY_DENIED, APPROVAL_PENDING, UNSUPPORTED, TOO_LARGE, NOT_FOUND, BAD_REQUEST."
+                "instructions": "Auditory Link는 DAW의 최근 오디오(측정값·스펙트로그램·승인된 원음)와 DAW 세션 데이터를 기존 AI 에이전트에 전달하는 로컬 MCP 서버입니다. 순서: get_capabilities → get_session(detail=\"summary\"|\"full\", track_ids 선택) → (필요 시) get_track_detail / get_midi_notes → measure_range → analyze_range(믹스 진단: 클리핑/헤드룸·크레스트·모노 위상 상관·스테레오 밸런스·LUFS 라우드니스·8밴드 스펙트럼 밸런스·플래그, 승인 불요) → compare_ranges(두 구간 A/B 비교: LUFS·8밴드·스테레오·헤드룸·플래그 차이, delta=B−A, 승인 불요) → get_spectrogram 또는 get_audio. get_session은 DAW 어댑터가 연결되면 세션 전역(DAW·프로젝트·템포·박자표·샘플레이트·플레이헤드·선택 구간·루프·마커·마스터 버스)과 트랙 목록(id·이름·유형·음소거·솔로·암·볼륨 dB·팬·색·입출력 라우팅·플러그인·센드·클립)을 반환합니다. detail=\"full\"은 플러그인 체인/파라미터·센드·클립을 포함하고, get_track_detail은 한 트랙의 플러그인 파라미터·오토메이션 커브·클립·선택적 MIDI 노트를, get_midi_notes는 [pitch, velocity, startBeat, durationBeats, channel] 배열을 반환합니다. DAW 어댑터가 없으면 트랙은 Main Mix 별칭 1개이고 상세 툴은 UNSUPPORTED를 반환합니다. get_audio(원음 WAV)는 사용자의 1회 승인이 필요하며, 승인 전 호출은 isError:true와 error.code=APPROVAL_PENDING을 반환합니다. 사용자가 앱 승인 창에서 허용한 뒤 30초 안에 같은 인자로 다시 호출하세요. 승인 요청이 만료되거나 거절되면 같은 수신처·세션은 60초 쿨다운에 들어가, 그 동안 get_audio는 새 승인 창 없이 POLICY_DENIED(reason=approval_cooldown, retry_after_seconds 포함)를 반환하므로 retry_after_seconds 뒤에 다시 시도하세요. 오류 코드: NO_SIGNAL, NOT_ENOUGH_AUDIO, STALE_RANGE, POLICY_DENIED, APPROVAL_PENDING, UNSUPPORTED, TOO_LARGE, NOT_FOUND, BAD_REQUEST."
             ]
             return response(id: idAny, result: result)
 
@@ -289,6 +289,21 @@ public final class MCPEngine {
             "annotations": ["readOnlyHint": true, "idempotentHint": true]
         ],
         [
+            "name": "compare_ranges",
+            "description": "measure_range로 만든 두 range_id 구간을 비교합니다(파생 측정·분석 → 원음 승인 불요). A(range_id_a)=기준(reference), B(range_id_b)=비교 대상(candidate)이며 모든 delta는 B − A입니다. 예: 수정 전/후 구간, 레퍼런스 트랙 vs 현재 믹스. 반환: loudness(integrated_lufs·momentary_max_lufs), levels(peak_dbfs_max·rms_dbfs_overall·crest_factor_db·headroom_db·clipped_samples), stereo(phase_correlation·mono_sum_loss_db·stereo_balance_db·side_mid_ratio_db), spectrum(centroid_hz·dominant_band{a,b,changed}·bands[8]{id, energy_dbfs{a,b,delta}, share_pct{a,b,delta}}), flags{a,b,added,removed}, warnings, summary, method. 각 수치는 {a, b, delta}. 두 구간 모두 같은 세션·수신처·재생 회차의 유효한 range_id여야 하며, 아니면 STALE_RANGE를 반환합니다.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "session_id": ["type": "string", "description": "get_session이 반환한 session_id"],
+                    "range_id_a": ["type": "string", "description": "기준(A) range_id — measure_range가 반환한 값"],
+                    "range_id_b": ["type": "string", "description": "비교 대상(B) range_id — measure_range가 반환한 값"]
+                ],
+                "required": ["session_id", "range_id_a", "range_id_b"],
+                "additionalProperties": false
+            ],
+            "annotations": ["readOnlyHint": true, "idempotentHint": true]
+        ],
+        [
             "name": "stop_and_clear",
             "description": "수집을 중지하고 메모리의 30초 버퍼, 모든 range_id, 대기 중인 승인 요청을 지웁니다(PRD FR-07/SEC-04). 사용자가 명시적으로 요청했을 때만 호출하세요. 이후 다시 쓰려면 사용자가 앱 메뉴에서 '수집 재개'를 눌러야 합니다.",
             "inputSchema": [
@@ -432,6 +447,19 @@ public final class MCPEngine {
             method = "POST"
             path = "/v1/analyze"
             body = ["session_id": sessionId, "range_id": rangeId]
+        case "compare_ranges":
+            guard let sessionId = arguments["session_id"] as? String, !sessionId.isEmpty else {
+                return toolError(requestId: requestId, code: ALErrorCode.badRequest.rawValue, message: "session_id(문자열)가 필요합니다.")
+            }
+            guard let rangeA = arguments["range_id_a"] as? String, !rangeA.isEmpty else {
+                return toolError(requestId: requestId, code: ALErrorCode.badRequest.rawValue, message: "range_id_a(문자열)가 필요합니다. 먼저 measure_range로 구간 A(기준)를 만드세요.")
+            }
+            guard let rangeB = arguments["range_id_b"] as? String, !rangeB.isEmpty else {
+                return toolError(requestId: requestId, code: ALErrorCode.badRequest.rawValue, message: "range_id_b(문자열)가 필요합니다. 먼저 measure_range로 구간 B(비교 대상)를 만드세요.")
+            }
+            method = "POST"
+            path = "/v1/compare"
+            body = ["session_id": sessionId, "range_id_a": rangeA, "range_id_b": rangeB]
         default:
             return toolError(requestId: requestId, code: ALErrorCode.unsupported.rawValue, message: "알 수 없는 툴입니다: \(name). tools/list로 사용 가능한 툴을 확인하세요.")
         }

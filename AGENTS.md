@@ -13,7 +13,7 @@ macOS 메뉴 막대 앱 + 로컬 MCP 서버. 기존 AI 에이전트에게 DAW의
 ## 지켜야 할 것
 - **보수적 안전 기본값**: 승인 없는 원음 전송 0건, 30초 TTL, 기본 거절, 세션/출력 장치/표본화율 변경 시 이전 구간 폐기(STALE_RANGE), 마이크로 자동 대체 금지.
 - 측정·분석 수치는 관측 사실만 반환한다(원인 추정·추측 금지). dBFS 계산은 테스트로 검증(`QA-03` −6.02 dB).
-- 프로토콜 계약(`version`, `request_id`, 오류 코드, MCP 툴 9개 이름/스키마)을 바꾸면 `docs/PRD-v1.1.md`·`docs/VERIFICATION.md`·테스트를 함께 갱신한다.
+- 프로토콜 계약(`version`, `request_id`, 오류 코드, MCP 툴 10개 이름/스키마)을 바꾸면 `docs/PRD-v1.1.md`·`docs/VERIFICATION.md`·테스트를 함께 갱신한다.
 - v0.6 믹스 진단: MCP 툴 9개 (`analyze_range` 추가) — `MixAnalyzer.swift`가 range 오디오에서 레벨/크레스트/클리핑/DC, 스테레오 위상·모노 손실·밸런스, ITU-R BS.1770-4 LUFS, 8밴드 스펙트럼·센트로이드, 결정론적 `flags`를 계산한다. 원음이 아닌 파생 측정이라 승인 불요·`measure_only`에서도 허용이며, 다른 range 툴과 같은 `validateRange` 규칙·감사 로그(메타만)를 따른다. `docs/PRD-v1.1.md` §13, `docs/VERIFICATION.md` §7.
 - v0.4/v0.5 DAW 어댑터(`DAWReaper.swift`·`DAWAbleton.swift`·`DAWLogic.swift`·`DAWPTSL.swift`·`DAWManager.swift`)는 읽기 전용 로컬 파서/브리지다. 어댑터 미연결 시 별칭 전용(`Main Mix`)과 원음 승인·쿨다운·0600·fail-closed 계약을 깨지 않는다. v0.5에서 REAPER 템포 맵(`DAWTempoMap`), Ableton `SampleRef/DefaultSampleRate`·추가 필드, Logic `Media/`·SMF 요약, 메뉴막대 수신처 편집(`recipients.json` 0600 원자적 저장)을 추가했다. `.github/workflows/ci.yml`은 GitHub App `workflows` 권한이 없어 이 워크스페이스 토큰으로 수정할 수 없다.
 - 테스트를 약화시켜 통과시키지 않는다. 수정마다 재현 테스트를 추가한다.
@@ -26,3 +26,5 @@ macOS 메뉴 막대 앱 + 로컬 MCP 서버. 기존 AI 에이전트에게 DAW의
 - `.agents/skills/builder/SKILL.md` — Swift 구현·최소 diff·테스트
 - `.agents/skills/reviewer/SKILL.md` — PRD·SEC·QA 대조 검수(피클 검수역할)
 - `.agents/skills/qa-verifier/SKILL.md` — CI·E2E·벤치·DONE 게이트
+
+- v0.7 사용자 맥락·진단: MCP 툴 10개(`compare_ranges` 추가, `POST /v1/compare`, A=기준·B=비교 대상, delta=B−A). Logic `ProjectData` 읽기 전용 파서(`LogicProjectDataParser`)가 `qeSM` 시퀀스(classId 0x17) record+0x34 이름에서 트랙 이름을, `AuCO` record+0x61에서 믹서 채널 스트립 이름을, `MetaData.plist` `SongKey`/`SongGenderKey`에서 `daw.key_signature`를 뽑는다(컨테이너 이름 필터: Automation/오토 메이션·Global Harmonies·Track Alternatives·Trash·Untitled). `auditory-link-mcp --doctor`(`MCPDoctor`)는 endpoint·프로세스·HTTP·캡처/권한·정책·승인 대기·DAW 어댑터·클라이언트 설정을 표로 출력하고 해결 가이드를 준다. 메뉴막대에 "자가 진단" 섹션·"진단 복사" 버튼.

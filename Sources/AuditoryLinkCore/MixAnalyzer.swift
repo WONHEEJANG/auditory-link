@@ -467,4 +467,142 @@ public enum MixAnalyzer {
         let dominant: String? = dominantValue > 0 ? dominantId : nil
         return SpectrumResult(bands: bandObjects, centroidHz: centroidHz, dominantBand: dominant, framesAnalyzed: frames)
     }
+
+    // MARK: - v0.7: range comparison (A = reference, B = candidate; delta = B - A)
+
+    private static func nestedNumber(_ dict: [String: Any], _ keys: [String]) -> Double? {
+        var cur: Any? = dict
+        for key in keys {
+            guard let d = cur as? [String: Any] else { return nil }
+            cur = d[key]
+        }
+        if let n = cur as? NSNumber { return n.doubleValue }
+        if let d = cur as? Double { return d }
+        return nil
+    }
+
+    private static func comparisonValue(_ value: Double?, _ digits: Int) -> Any {
+        guard let v = value, v.isFinite else { return NSNull() }
+        return alRound(v, digits)
+    }
+
+    private static func comparisonPair(_ a: Double?, _ b: Double?, digits: Int = 2) -> [String: Any] {
+        var obj: [String: Any] = [:]
+        obj["a"] = comparisonValue(a, digits)
+        obj["b"] = comparisonValue(b, digits)
+        if let a = a, let b = b, a.isFinite, b.isFinite {
+            obj["delta"] = alRound(b - a, digits)
+        } else {
+            obj["delta"] = NSNull()
+        }
+        return obj
+    }
+
+    private static func comparisonDeltaText(_ pair: [String: Any], digits: Int = 2) -> String {
+        guard let a = pair["a"] as? NSNumber, let b = pair["b"] as? NSNumber, let d = pair["delta"] as? NSNumber else {
+            return "n/a"
+        }
+        let format = "%.\(digits)f → %.\(digits)f (%+.\(digits)f)"
+        return String(format: format, a.doubleValue, b.doubleValue, d.doubleValue)
+    }
+
+    /// Builds a compact side-by-side comparison from two `analyze()` results.
+    /// Every metric is `{a, b, delta}` where `delta` is always B − A (null when either side is null).
+    public static func compare(a: [String: Any], b: [String: Any]) -> [String: Any] {
+        let loudA = a["loudness"] as? [String: Any] ?? [:]
+        let loudB = b["loudness"] as? [String: Any] ?? [:]
+        let lufs = comparisonPair(nestedNumber(loudA, ["integrated_lufs"]), nestedNumber(loudB, ["integrated_lufs"]))
+        let momentary = comparisonPair(nestedNumber(loudA, ["momentary_max_lufs"]), nestedNumber(loudB, ["momentary_max_lufs"]))
+
+        let levA = a["levels"] as? [String: Any] ?? [:]
+        let levB = b["levels"] as? [String: Any] ?? [:]
+        let peak = comparisonPair(nestedNumber(levA, ["peak_dbfs", "max"]), nestedNumber(levB, ["peak_dbfs", "max"]))
+        let rms = comparisonPair(nestedNumber(levA, ["rms_dbfs", "overall"]), nestedNumber(levB, ["rms_dbfs", "overall"]))
+        let crest = comparisonPair(nestedNumber(levA, ["crest_factor_db"]), nestedNumber(levB, ["crest_factor_db"]))
+        let headroom = comparisonPair(nestedNumber(levA, ["headroom_db"]), nestedNumber(levB, ["headroom_db"]))
+        let clipped = comparisonPair(nestedNumber(levA, ["clipped_samples"]), nestedNumber(levB, ["clipped_samples"]), digits: 0)
+
+        let stA = a["stereo"] as? [String: Any] ?? [:]
+        let stB = b["stereo"] as? [String: Any] ?? [:]
+        let correlation = comparisonPair(nestedNumber(stA, ["phase_correlation"]), nestedNumber(stB, ["phase_correlation"]), digits: 4)
+        let monoLoss = comparisonPair(nestedNumber(stA, ["mono_sum_loss_db"]), nestedNumber(stB, ["mono_sum_loss_db"]))
+        let balance = comparisonPair(nestedNumber(stA, ["stereo_balance_db"]), nestedNumber(stB, ["stereo_balance_db"]))
+        let sideMid = comparisonPair(nestedNumber(stA, ["side_mid_ratio_db"]), nestedNumber(stB, ["side_mid_ratio_db"]))
+
+        let spA = a["spectrum"] as? [String: Any] ?? [:]
+        let spB = b["spectrum"] as? [String: Any] ?? [:]
+        let centroid = comparisonPair(nestedNumber(spA, ["centroid_hz"]), nestedNumber(spB, ["centroid_hz"]), digits: 1)
+
+        let bandsA = spA["bands"] as? [[String: Any]] ?? []
+        let bandsB = spB["bands"] as? [[String: Any]] ?? []
+        var bands: [[String: Any]] = []
+        let bandCount = max(bandsA.count, bandsB.count)
+        if bandCount > 0 {
+            for i in 0..<bandCount {
+                let ba = i < bandsA.count ? bandsA[i] : [:]
+                let bb = i < bandsB.count ? bandsB[i] : [:]
+                let id = (ba["id"] as? String) ?? (bb["id"] as? String) ?? "band\(i)"
+                var row: [String: Any] = ["id": id]
+                row["energy_dbfs"] = comparisonPair(nestedNumber(ba, ["energy_dbfs"]), nestedNumber(bb, ["energy_dbfs"]))
+                row["share_pct"] = comparisonPair(nestedNumber(ba, ["share_pct"]), nestedNumber(bb, ["share_pct"]))
+                bands.append(row)
+            }
+        }
+        let domA = spA["dominant_band"] as? String
+        let domB = spB["dominant_band"] as? String
+        let dominant: [String: Any] = [
+            "a": domA ?? NSNull(),
+            "b": domB ?? NSNull(),
+            "changed": domA != domB
+        ]
+
+        let flagsA = a["flags"] as? [String] ?? []
+        let flagsB = b["flags"] as? [String] ?? []
+        let setA = Set(flagsA)
+        let setB = Set(flagsB)
+        let addedFlags = flagsB.filter { !setA.contains($0) }
+        let removedFlags = flagsA.filter { !setB.contains($0) }
+        let flags: [String: Any] = ["a": flagsA, "b": flagsB, "added": addedFlags, "removed": removedFlags]
+
+        var warnings: [String] = []
+        for w in (a["warnings"] as? [String] ?? []) + (b["warnings"] as? [String] ?? []) where !warnings.contains(w) {
+            warnings.append(w)
+        }
+
+        let summary = "A→B: LUFS \(comparisonDeltaText(lufs)) LU · momentary max \(comparisonDeltaText(momentary)) LUFS · peak \(comparisonDeltaText(peak)) dBFS · RMS \(comparisonDeltaText(rms)) dBFS · crest \(comparisonDeltaText(crest)) dB · correlation \(comparisonDeltaText(correlation, digits: 3)) · centroid \(comparisonDeltaText(centroid, digits: 1)) Hz · flags +\(addedFlags.count)/−\(removedFlags.count)"
+
+        return [
+            "summary": summary,
+            "loudness": [
+                "integrated_lufs": lufs,
+                "momentary_max_lufs": momentary
+            ] as [String: Any],
+            "levels": [
+                "peak_dbfs_max": peak,
+                "rms_dbfs_overall": rms,
+                "crest_factor_db": crest,
+                "headroom_db": headroom,
+                "clipped_samples": clipped
+            ] as [String: Any],
+            "stereo": [
+                "phase_correlation": correlation,
+                "mono_sum_loss_db": monoLoss,
+                "stereo_balance_db": balance,
+                "side_mid_ratio_db": sideMid
+            ] as [String: Any],
+            "spectrum": [
+                "centroid_hz": centroid,
+                "dominant_band": dominant,
+                "bands": bands
+            ] as [String: Any],
+            "flags": flags,
+            "warnings": warnings,
+            "method": [
+                "delta": "b - a (candidate minus reference)",
+                "loudness_standard": "ITU-R BS.1770-4",
+                "spectrum": "8-band mono-mix energy shares and spectral centroid per range; band delta in dB / percentage points",
+                "flags": "added = flags only in B, removed = flags only in A"
+            ] as [String: Any]
+        ]
+    }
 }

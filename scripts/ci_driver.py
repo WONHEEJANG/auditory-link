@@ -37,7 +37,7 @@ mcp_bin = sys.argv[2]
 with open(endpoint_path) as f:
     ep = json.load(f)
 base = "http://%s:%d" % (ep["host"], ep["port"])
-check(ep.get("version") == "0.6", "endpoint.json version 0.6")
+check(ep.get("version") == "0.7", "endpoint.json version 0.7")
 check(len(ep.get("token", "")) >= 40, "endpoint.json carries a per-install token")
 check(ep.get("consentKey") is not None, "endpoint.json has test-mode consent key")
 
@@ -137,12 +137,12 @@ ping = rpc("ping")
 check("result" in ping, "MCP ping answered after notification")
 tools_list = rpc("tools/list")
 tool_names = sorted(t["name"] for t in tools_list["result"]["tools"])
-expected_tools = sorted(["get_capabilities", "get_session", "get_track_detail", "get_midi_notes", "measure_range", "analyze_range", "get_audio", "get_spectrogram", "stop_and_clear"])
-check(tool_names == expected_tools, "tools/list has 9 tools: %s" % tool_names)
+expected_tools = sorted(["get_capabilities", "get_session", "get_track_detail", "get_midi_notes", "measure_range", "analyze_range", "compare_ranges", "get_audio", "get_spectrogram", "stop_and_clear"])
+check(tool_names == expected_tools, "tools/list has 10 tools: %s" % tool_names)
 
 # get_capabilities
 res, capm = tool("get_capabilities")
-check(res.get("isError") is False and capm.get("version") == "0.6", "get_capabilities ok, version 0.6")
+check(res.get("isError") is False and capm.get("version") == "0.7", "get_capabilities ok, version 0.7")
 check(capm.get("state") == "capturing", "get_capabilities state capturing")
 check(capm["audio"]["policy"] == "approval_required" and capm["audio"]["max_duration_ms"] == 8000,
       "audio policy approval_required, max 8000 ms")
@@ -273,8 +273,8 @@ check(range_id.startswith("r") and pass_id.startswith("p"), "range_id %s / pass_
 # analyze_range (v0.6 mix diagnostics — no approval needed)
 res, an = tool("analyze_range", {"session_id": sid, "range_id": range_id})
 check(res.get("isError") is False, "analyze_range ok")
-check(an.get("version") == "0.6" and an.get("range_id") == range_id and an.get("requires_approval") is False,
-      "analyze_range version 0.6 / range_id / requires_approval false")
+check(an.get("version") == "0.7" and an.get("range_id") == range_id and an.get("requires_approval") is False,
+      "analyze_range version 0.7 / range_id / requires_approval false")
 al = an["levels"]
 check(abs(al["peak_dbfs"]["L"] - 0.0) <= 0.2 and abs(al["peak_dbfs"]["R"] - (-6.02)) <= 0.2,
       "analyze levels peak L %.2f / R %.2f dBFS" % (al["peak_dbfs"]["L"], al["peak_dbfs"]["R"]))
@@ -302,6 +302,28 @@ check(isinstance(an.get("summary"), str) and "LUFS" in an["summary"], "analyze s
 res, an_bad = tool("analyze_range", {"session_id": sid})
 check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "BAD_REQUEST",
       "analyze_range missing range_id -> BAD_REQUEST")
+
+# compare_ranges (v0.7 A/B comparison — same range as A and B => zero delta, no approval)
+res, cmp = tool("compare_ranges", {"session_id": sid, "range_id_a": range_id, "range_id_b": range_id})
+check(res.get("isError") is False, "compare_ranges ok")
+check(cmp.get("version") == "0.7" and cmp.get("requires_approval") is False and cmp.get("range_a", {}).get("range_id") == range_id,
+      "compare_ranges version 0.7 / requires_approval false / range_a")
+check(cmp.get("range_b", {}).get("range_id") == range_id, "compare_ranges range_b echoed")
+cl = cmp.get("loudness", {}).get("integrated_lufs", {})
+check(abs(cl.get("a", 0) - (-2.04)) <= 0.3 and abs(cl.get("delta", 9)) <= 0.01,
+      "compare loudness A %.2f LUFS, delta %.3f" % (cl.get("a", 0), cl.get("delta", 9)))
+cp = cmp.get("levels", {}).get("peak_dbfs_max", {})
+check(abs(cp.get("delta", 9)) <= 0.01, "compare levels peak delta %.3f" % cp.get("delta", 9))
+cs = cmp.get("stereo", {}).get("phase_correlation", {})
+check(abs(cs.get("delta", 9)) <= 0.001, "compare stereo correlation delta %.4f" % cs.get("delta", 9))
+cb = cmp.get("spectrum", {}).get("bands", [])
+check(len(cb) == 8 and cb[3].get("id") == "mid" and "delta" in cb[3].get("share_pct", {}),
+      "compare spectrum 8 bands with delta")
+check("summary" in cmp and cmp.get("flags", {}).get("added") == [] and cmp.get("flags", {}).get("removed") == [],
+      "compare summary + empty flag delta")
+res, cmp_bad = tool("compare_ranges", {"session_id": sid, "range_id_a": range_id})
+check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "BAD_REQUEST",
+      "compare_ranges missing range_id_b -> BAD_REQUEST")
 
 # get_audio -> APPROVAL_PENDING
 res, pend = tool("get_audio", {"session_id": sid, "range_id": range_id})

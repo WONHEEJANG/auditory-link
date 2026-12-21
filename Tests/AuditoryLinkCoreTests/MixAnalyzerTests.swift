@@ -217,4 +217,89 @@ final class MixAnalyzerTests: XCTestCase {
         let sLoud = silent["loudness"] as? [String: Any] ?? [:]
         XCTAssertTrue(sLoud["integrated_lufs"] is NSNull)
     }
+
+    // MARK: - v0.7 compare (A = reference, B = candidate; delta = B - A)
+
+    func testCompareBuildsDeltaForLoudnessLevelsStereoAndSpectrum() {
+        // A: 1000 Hz in-phase, L 1.0 / R 0.5 (hot, right quieter)
+        let aL = sineSamples(frames: 48000, frequency: 1000, ampL: 1.0, ampR: 0.5)
+        // B: 250 Hz in-phase, L 0.5 / R 0.5 (6 dB quieter, balanced)
+        let bL = sineSamples(frames: 48000, frequency: 250, ampL: 0.5, ampR: 0.5)
+        let a = MixAnalyzer.analyze(left: aL.0, right: aL.1, durationMs: 1000)
+        let b = MixAnalyzer.analyze(left: bL.0, right: bL.1, durationMs: 1000)
+        let out = MixAnalyzer.compare(a: a, b: b)
+
+        let loud = out["loudness"] as? [String: Any] ?? [:]
+        let lufs = loud["integrated_lufs"] as? [String: Any] ?? [:]
+        let lufsA = doubleValue(lufs["a"]) ?? 99
+        let lufsB = doubleValue(lufs["b"]) ?? 99
+        XCTAssertEqual(lufsA, -2.04, accuracy: 0.4)
+        XCTAssertEqual(lufsB, -6.87, accuracy: 0.3)  // 250 Hz: K-weighting gain 0 dB, so -0.691 + 10log10(2×0.125) - 0.16 dB
+        XCTAssertEqual(doubleValue(lufs["delta"]) ?? 99, lufsB - lufsA, accuracy: 0.01)
+
+        let levels = out["levels"] as? [String: Any] ?? [:]
+        let peak = levels["peak_dbfs_max"] as? [String: Any] ?? [:]
+        XCTAssertEqual(doubleValue(peak["a"]) ?? 99, 0.0, accuracy: 0.05)
+        XCTAssertEqual(doubleValue(peak["b"]) ?? 99, -6.02, accuracy: 0.05)
+        XCTAssertEqual(doubleValue(peak["delta"]) ?? 99, -6.02, accuracy: 0.05)
+        let headroom = levels["headroom_db"] as? [String: Any] ?? [:]
+        XCTAssertEqual(doubleValue(headroom["delta"]) ?? 99, 6.02, accuracy: 0.05)
+        let clipped = levels["clipped_samples"] as? [String: Any] ?? [:]
+        XCTAssertGreaterThan(doubleValue(clipped["a"]) ?? 0, 0.0)
+        XCTAssertEqual(doubleValue(clipped["b"]) ?? 99, 0.0, accuracy: 0.0001)
+        XCTAssertLessThan(doubleValue(clipped["delta"]) ?? 0, 0.0)
+        XCTAssertEqual(doubleValue(clipped["delta"]) ?? 99, (doubleValue(clipped["b"]) ?? 0) - (doubleValue(clipped["a"]) ?? 0), accuracy: 0.0001)
+
+        let stereo = out["stereo"] as? [String: Any] ?? [:]
+        let bal = stereo["stereo_balance_db"] as? [String: Any] ?? [:]
+        XCTAssertEqual(doubleValue(bal["a"]) ?? 99, 6.02, accuracy: 0.2)
+        XCTAssertEqual(doubleValue(bal["b"]) ?? 99, 0.0, accuracy: 0.05)
+        XCTAssertEqual(doubleValue(bal["delta"]) ?? 99, -6.02, accuracy: 0.2)
+
+        let spectrum = out["spectrum"] as? [String: Any] ?? [:]
+        let bands = spectrum["bands"] as? [[String: Any]] ?? []
+        XCTAssertEqual(bands.count, 8)
+        XCTAssertEqual(bands.compactMap { $0["id"] as? String }, ["sub", "bass", "low_mid", "mid", "high_mid", "presence", "brilliance", "air"])
+        let midShare = bands[3]["share_pct"] as? [String: Any] ?? [:]
+        XCTAssertGreaterThan(doubleValue(midShare["a"]) ?? 0, 50.0)
+        XCTAssertLessThan(doubleValue(midShare["b"]) ?? 100, 20.0)
+        XCTAssertNotNil(doubleValue(midShare["delta"]))
+        let dom = spectrum["dominant_band"] as? [String: Any] ?? [:]
+        XCTAssertEqual(dom["a"] as? String, "mid")
+        XCTAssertEqual(dom["changed"] as? Bool, true)
+        let centroid = spectrum["centroid_hz"] as? [String: Any] ?? [:]
+        XCTAssertEqual(doubleValue(centroid["a"]) ?? 0, 1000.0, accuracy: 60.0)
+        XCTAssertLessThan(doubleValue(centroid["b"]) ?? 9999, 400.0)
+
+        let flags = out["flags"] as? [String: Any] ?? [:]
+        XCTAssertTrue((flags["a"] as? [String] ?? []).contains("clipping_detected"))
+        XCTAssertFalse((flags["b"] as? [String] ?? []).contains("clipping_detected"))
+        XCTAssertTrue((flags["removed"] as? [String] ?? []).contains("clipping_detected"))
+        XCTAssertTrue((flags["added"] as? [String] ?? []).isEmpty)
+        XCTAssertNotNil(out["summary"] as? String)
+    }
+
+    func testCompareOfIdenticalAnalysesHasZeroDeltaAndHandlesNulls() {
+        let s = sineSamples(frames: 48000, frequency: 1000, ampL: 0.5, ampR: 0.5)
+        let a = MixAnalyzer.analyze(left: s.0, right: s.1, durationMs: 1000)
+        let out = MixAnalyzer.compare(a: a, b: a)
+        let loud = out["loudness"] as? [String: Any] ?? [:]
+        let lufs = loud["integrated_lufs"] as? [String: Any] ?? [:]
+        XCTAssertEqual(doubleValue(lufs["delta"]) ?? 99, 0.0, accuracy: 0.0001)
+        let flags = out["flags"] as? [String: Any] ?? [:]
+        XCTAssertTrue((flags["added"] as? [String] ?? []).isEmpty)
+        XCTAssertTrue((flags["removed"] as? [String] ?? []).isEmpty)
+
+        // Silent range: nulls stay null in both slots and delta.
+        let zeros = [Float](repeating: 0, count: 48000)
+        let silent = MixAnalyzer.analyze(left: zeros, right: zeros, durationMs: 1000)
+        let silentCmp = MixAnalyzer.compare(a: silent, b: a)
+        let sLoud = silentCmp["loudness"] as? [String: Any] ?? [:]
+        let sLufs = sLoud["integrated_lufs"] as? [String: Any] ?? [:]
+        XCTAssertTrue(sLufs["a"] is NSNull)
+        XCTAssertTrue(sLufs["delta"] is NSNull)
+        XCTAssertNotNil(doubleValue(sLufs["b"]))
+        let sFlags = silentCmp["flags"] as? [String: Any] ?? [:]
+        XCTAssertTrue((sFlags["removed"] as? [String] ?? []).contains("silent_range"))
+    }
 }
