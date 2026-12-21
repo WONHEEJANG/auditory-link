@@ -169,8 +169,12 @@ public enum MixAnalyzer {
 
         // --- v0.8 tone balance: macro-band share sums + spectral tilt ----------------
         var shareByBand: [String: Double] = [:]
-        for b in spec.bands {
-            if let id = b["id"] as? String, let s = b["share_pct"] as? Double { shareByBand[id] = s }
+        if spec.bandSharePctExact.count == bands.count {
+            for (i, band) in bands.enumerated() { shareByBand[band.id] = spec.bandSharePctExact[i] }
+        } else {
+            for b in spec.bands {
+                if let id = b["id"] as? String, let s = b["share_pct"] as? Double { shareByBand[id] = s }
+            }
         }
         func macroShare(_ ids: [String]) -> Double? {
             var total: Double = 0
@@ -427,6 +431,8 @@ public enum MixAnalyzer {
         public let centroidHz: Double?
         public let dominantBand: String?
         public let framesAnalyzed: Int
+        /// v0.8: unrounded per-band share percentages (same order as `bands`) for internal tone math.
+        public let bandSharePctExact: [Double]
     }
 
     public static func computeSpectrum(left: [Float], right: [Float], n: Int, sampleRate: Int = ALSampleRate) -> SpectrumResult {
@@ -506,11 +512,14 @@ public enum MixAnalyzer {
         let centroidHz: Double? = centroidDen > 0 ? centroidNum / centroidDen : nil
 
         var bandObjects: [[String: Any]] = []
+        var shareExact: [Double] = []
         var dominantId: String? = nil
         var dominantValue = 0.0
         for (i, band) in bands.enumerated() {
             let ms = bandMS[i]
-            let share: Any = totalMS > 0 ? alRound(100.0 * ms / totalMS, 2) : NSNull()
+            let exact = totalMS > 0 ? 100.0 * ms / totalMS : 0.0
+            shareExact.append(exact)
+            let share: Any = totalMS > 0 ? alRound(exact, 2) : NSNull()
             let energyDb: Any = dbPowerOrNull(ms)
             bandObjects.append([
                 "id": band.id,
@@ -525,7 +534,7 @@ public enum MixAnalyzer {
             }
         }
         let dominant: String? = dominantValue > 0 ? dominantId : nil
-        return SpectrumResult(bands: bandObjects, centroidHz: centroidHz, dominantBand: dominant, framesAnalyzed: frames)
+        return SpectrumResult(bands: bandObjects, centroidHz: centroidHz, dominantBand: dominant, framesAnalyzed: frames, bandSharePctExact: shareExact)
     }
 
     // MARK: - v0.7: range comparison (A = reference, B = candidate; delta = B - A)
