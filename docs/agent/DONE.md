@@ -6,8 +6,8 @@
 - [x] 메뉴막대 수신처 관리: `RecipientRegistry.source`·`environmentOverridden`·`encodedJSON()`·`save()`(0600 원자적), 서버 `recipients` 잠금 보호 + `updateRecipients(_:)`, 팝오버 "수신처" 섹션(출처·오류 강조·require 토글·별칭 추가/삭제·env 우선 안내), `capabilities.client.source/environment_overridden`
 - [x] 버전·문서: `ALVersion "0.5"`, MCP `0.5.0`, 앱 `0.5.0`, `make-app.sh` VERSION 0.5.0(0.3.0 호환 복사 유지), PRD §12, README v0.5, VERIFICATION §6, MCP_SETUP, AGENTS, DONE/PROGRESS
 - [x] 신규 XCTest 24개(REAPER 템포 맵 5 + DAWTempoMap 3 + Ableton 6 + Logic 미디어/SMF 7(내부 단위 검증 포함) + RecipientRegistry 3)
-- [ ] CI(macos-15) run 결과 기입 — (실행 후)
-- [ ] main 머지 후 main CI green 확인
+- [x] CI(macos-15) run 50699499815 **success** (PR #2 `84b871d`, 130 tests 0 failures, E2E PASSED, bench p50 3.64 / p95 4.28 / p99 5.0 / max 5.83 ms)
+- [ ] main 머지 후 main CI green 확인(머지 직후 확인)
 
 범위 밖/한계:
 - 실제 REAPER/Ableton/Logic/Pro Tools 세션 라이브 검증(맥북 잠금으로 v0.4 실기 검증도 대기)
