@@ -515,10 +515,11 @@ final class DAWMCPEndToEndTests: XCTestCase {
 
         let listResp = call("tools/list")
         let tools = (listResp["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
-        XCTAssertEqual(tools.count, 8)
+        XCTAssertEqual(tools.count, 9)
         let toolNames = Set(tools.compactMap { $0["name"] as? String })
         XCTAssertTrue(toolNames.contains("get_track_detail"))
         XCTAssertTrue(toolNames.contains("get_midi_notes"))
+        XCTAssertTrue(toolNames.contains("analyze_range"))
         let sessionSchema = tools.first { ($0["name"] as? String) == "get_session" }?["inputSchema"] as? [String: Any] ?? [:]
         let props = sessionSchema["properties"] as? [String: Any] ?? [:]
         XCTAssertNotNil(props["detail"])

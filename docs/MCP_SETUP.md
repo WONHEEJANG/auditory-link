@@ -1,4 +1,4 @@
-# MCP 설정 가이드 — Auditory Link v0.4
+# MCP 설정 가이드 — Auditory Link v0.6
 
 `auditory-link-mcp`는 stdio(줄 단위 JSON-RPC 2.0) MCP 서버입니다. 실행 중인 Auditory Link 앱의
 `~/Library/Application Support/AuditoryLink/endpoint.json`(0600)을 읽어 `127.0.0.1`의 로컬 HTTP API에
@@ -31,7 +31,7 @@ Bearer 토큰으로 프록시합니다. 앱이 꺼져 있으면 툴 호출은 `i
 ```
 
 저장 후 Claude Desktop을 완전히 종료(Cmd+Q)했다가 다시 엽니다. 대화 입력창의 도구 아이콘에서
-`get_capabilities`, `get_session`, `get_track_detail`, `get_midi_notes`, `measure_range`, `get_audio`, `get_spectrogram`, `stop_and_clear` 8개 툴이 보이면 연결된 것입니다.
+`get_capabilities`, `get_session`, `get_track_detail`, `get_midi_notes`, `measure_range`, `analyze_range`, `get_audio`, `get_spectrogram`, `stop_and_clear` 9개 툴이 보이면 연결된 것입니다.
 
 ## Codex CLI
 
@@ -65,15 +65,15 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 ```bash
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"manual","version":"1"},"capabilities":{}}}' \
   | /Applications/AuditoryLink.app/Contents/MacOS/auditory-link-mcp
-# → {"id":1,"jsonrpc":"2.0","result":{"capabilities":{...},"protocolVersion":"2025-06-18","serverInfo":{"name":"auditory-link","version":"0.4.0"},...}}
+# → {"id":1,"jsonrpc":"2.0","result":{"capabilities":{...},"protocolVersion":"2025-06-18","serverInfo":{"name":"auditory-link","version":"0.6.0"},...}}
 ```
 
 에이전트에게 물어보는 예:
 
 > “Auditory Link로 방금 마지막 8초에서 오른쪽 채널이 작아진 구간 있는지 250 ms 창으로 알려줘.”
+> “방금 재생한 거 클리핑은 없어? 모노로 합쳤을 때 위상 어때? 몇 LUFS야, 어느 대역이 제일 세?”
 
-에이전트가 `get_capabilities → get_session → measure_range(8000)` 순으로 호출하고,
-원음이 필요하면 `get_audio`를 부르며 이때 메뉴 막대에 승인 창이 뜹니다.
+에이전트가 `get_capabilities → get_session → measure_range(8000)` 순으로 호출하고, 믹스 진단은 같은 `range_id`로 `analyze_range`를 부릅니다. 원음이 필요하면 `get_audio`를 부르며 이때 메뉴 막대에 승인 창이 뜹니다.
 
 ## 승인 흐름 요약
 
@@ -95,3 +95,25 @@ DAW 어댑터가 연결되면(`get_capabilities.session_adapter.daw_session_supp
 
 ## v0.5 참고 — 새 세션 필드
 `get_session` 응답의 `daw`에 `tempo_map`(REAPER 템포 맵), `media`·`bundled_midi`(Logic 번들)가 추가될 수 있고, 트랙 `frozen`·`track_delay_raw`·`track_delay_is_sample_based`, 클립 `warp_mode`·`pitch_semitones`·`sample_rate_hz`, 파라미터 `normalized`가 포함될 수 있습니다. 기존 필드는 그대로입니다. 메뉴 막대 "수신처" 섹션에서 수신처 별칭과 "등록된 수신처만 허용"을 편집하면 `~/Library/Application Support/AuditoryLink/recipients.json`에 저장됩니다.
+
+## 믹스 진단 툴 `analyze_range` (v0.6)
+
+`measure_range`가 돌려준 `range_id`를 그대로 넘기면 파생 측정 결과(원음 아님 → **승인 불요**, `measure_only` 정책에서도 동작)를 JSON으로 돌려줍니다.
+
+```json
+{"session_id":"s1","range_id":"r42"}
+```
+
+응답 주요 필드:
+
+| 필드 | 내용 |
+|---|---|
+| `levels` | `peak_dbfs{L,R,max}`, `rms_dbfs{L,R,overall}`, `crest_factor_db`, `headroom_db`, `clipped_samples`(｜x｜≥1.0), `dc_offset{L,R}` |
+| `dynamics` | 250 ms 창 `window_count`, `silent_windows`, `rms_dbfs_min/max`, `rms_range_db` |
+| `stereo` | `phase_correlation`(−1..1), `mono_sum_loss_db`, `stereo_balance_db`, `side_mid_ratio_db` |
+| `loudness` | `standard:"ITU-R BS.1770-4"`, `integrated_lufs`, `momentary_max_lufs`, `gating_blocks`, `used_blocks` (400 ms 미만 구간은 null + `warnings`) |
+| `spectrum` | `bands[{id, hz_low, hz_high, energy_dbfs, share_pct}]` (sub/bass/low_mid/mid/high_mid/presence/brilliance/air), `centroid_hz`, `dominant_band`, `spectral_frames_analyzed` |
+| `flags` | `clipping_detected`, `low_headroom`, `negative_phase_correlation`, `low_phase_correlation`, `dc_offset`, `stereo_imbalance`, `silent_range` |
+| `summary` / `method` | 한 줄 요약 / 계산 기준(임계값 포함) |
+
+모든 수치는 관측값이고 원인 추정을 포함하지 않습니다. 해석과 조언은 에이전트가 맡습니다.

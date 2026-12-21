@@ -130,12 +130,19 @@ final class MixAnalyzerTests: XCTestCase {
     }
 
     func testLoudnessGatingDropsQuietTail() {
-        // 1 s loud (dual mono 997 Hz full scale ≈ 0 LUFS) then 0.5 s very quiet (-50 dBFS).
-        let loud = sineSamples(frames: 48000, frequency: 997, ampL: 1.0, ampR: 1.0)
-        let quiet = sineSamples(frames: 24000, frequency: 997, ampL: 0.00316, ampR: 0.00316)
-        let out = MixAnalyzer.analyze(left: loud.0 + quiet.0, right: loud.1 + quiet.1, durationMs: 1500)
+        // 1.5 s loud (dual mono 997 Hz full scale ≈ 0 LUFS) then 1.5 s very quiet (-50 dBFS).
+        // BS.1770-4: relative gate (-10 LU) drops the quiet-only blocks, while the three
+        // 400 ms blocks crossing the boundary stay above the gate (overlap)
+        // → integrated = -0.691 + 10log10(1.1725 × 0.9) ≈ -0.46 LUFS, not the ungated -3.7.
+        let loud = sineSamples(frames: 72000, frequency: 997, ampL: 1.0, ampR: 1.0)
+        let quiet = sineSamples(frames: 72000, frequency: 997, ampL: 0.00316, ampR: 0.00316)
+        let out = MixAnalyzer.analyze(left: loud.0 + quiet.0, right: loud.1 + quiet.1, durationMs: 3000)
         let loudness = out["loudness"] as? [String: Any] ?? [:]
-        XCTAssertEqual(doubleValue(loudness["integrated_lufs"]) ?? 99, 0.0, accuracy: 0.6)
+        XCTAssertEqual(doubleValue(loudness["integrated_lufs"]) ?? 99, -0.46, accuracy: 0.2)
+        XCTAssertEqual(doubleValue(loudness["momentary_max_lufs"]) ?? 99, 0.0, accuracy: 0.3)
+        XCTAssertEqual(loudness["gating_blocks"] as? Int, 27)
+        XCTAssertEqual(loudness["used_blocks"] as? Int, 15, "quiet-only blocks are gated out")
+        XCTAssertLessThan(loudness["used_blocks"] as? Int ?? 99, loudness["gating_blocks"] as? Int ?? 0)
     }
 
     func testShortRangeGivesNullLoudnessWithWarning() {
