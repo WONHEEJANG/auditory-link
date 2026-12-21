@@ -242,7 +242,7 @@ public enum MixHistory {
 
     private static func round2(_ v: Double) -> Double { return (v * 100.0).rounded() / 100.0 }
 
-    private static func roundSigned(_ v: Double, digits: Int = 2) -> String {
+    private static func roundSigned(_ v: Double, _ digits: Int = 2) -> String {
         return String(format: "%+.\(digits)f", v)
     }
 
