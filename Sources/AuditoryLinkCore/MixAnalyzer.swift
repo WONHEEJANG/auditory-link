@@ -1027,16 +1027,6 @@ public enum MixAnalyzer {
             let id = (mb["id"] as? String) ?? (rb["id"] as? String) ?? "band\(i)"
             let eMix = nestedNumber(mb, ["energy_dbfs"])
             let eRef = nestedNumber(rb, ["energy_dbfs"])
-            var relMix: Double? = nil
-            var relRef: Double? = nil
-            var delta: Double? = nil
-            if let em = eMix, let lm = lufsMix { relMix = em - lm }
-            if let er = eRef, let lr = lufsRef { relRef = er - lr }
-            if let a = relMix, let b = relRef {
-                delta = a - b
-                sumSq += delta! * delta!
-                valid += 1
-            }
             let hzLow: Any = (mb["hz_low"] ?? rb["hz_low"]) ?? NSNull()
             let hzHigh: Any = (mb["hz_high"] ?? rb["hz_high"]) ?? NSNull()
             let mixShare = nestedNumber(mb, ["share_pct"]) ?? 0.0
@@ -1089,16 +1079,6 @@ public enum MixAnalyzer {
             let center = nestedNumber(mb, ["center_hz"]) ?? nestedNumber(rb, ["center_hz"]) ?? 0.0
             let eMix = nestedNumber(mb, ["energy_dbfs"])
             let eRef = nestedNumber(rb, ["energy_dbfs"])
-            var relMix: Double? = nil
-            var relRef: Double? = nil
-            var delta: Double? = nil
-            if let em = eMix, let lm = lufsMix { relMix = em - lm }
-            if let er = eRef, let lr = lufsRef { relRef = er - lr }
-            if let a = relMix, let b = relRef {
-                delta = a - b
-                sumSq += delta! * delta!
-                valid += 1
-            }
             let hzLow: Any = (mb["hz_low"] ?? rb["hz_low"]) ?? NSNull()
             let hzHigh: Any = (mb["hz_high"] ?? rb["hz_high"]) ?? NSNull()
             let mixShare = nestedNumber(mb, ["share_pct"]) ?? 0.0
