@@ -202,6 +202,121 @@ public struct DAWMarker: Equatable {
     }
 }
 
+// MARK: - v0.9: Logic structure enrichments (time-signature changes, track note activity)
+
+/// A time-signature change parsed from a Logic `ProjectData` qSvE role-1 sequence.
+public struct DAWTimeSignatureChange: Equatable {
+    public var beat: Double
+    public var timeSeconds: Double?
+    public var numerator: Int
+    public var denominator: Int
+
+    public init(beat: Double, timeSeconds: Double? = nil, numerator: Int, denominator: Int) {
+        self.beat = beat
+        self.timeSeconds = timeSeconds
+        self.numerator = numerator
+        self.denominator = denominator
+    }
+
+    public var jsonObject: [String: Any] {
+        var obj: [String: Any] = [
+            "beat": alRound(beat, 6),
+            "numerator": numerator,
+            "denominator": denominator
+        ]
+        obj["time_seconds"] = timeSeconds.map { alRound($0, 4) as Any } ?? NSNull()
+        return obj
+    }
+}
+
+/// v0.9: per-track MIDI note activity (reference summary from Logic qSvE role 0x17 note events).
+public struct DAWTrackNoteActivity: Equatable {
+    public var trackId: String
+    public var trackName: String
+    public var noteCount: Int
+    public var firstNoteBeat: Double?
+    public var lastNoteBeat: Double?
+    public var firstNoteSeconds: Double?
+    public var lastNoteSeconds: Double?
+    public var truncated: Bool
+
+    public init(trackId: String, trackName: String, noteCount: Int, firstNoteBeat: Double? = nil, lastNoteBeat: Double? = nil, firstNoteSeconds: Double? = nil, lastNoteSeconds: Double? = nil, truncated: Bool = false) {
+        self.trackId = trackId
+        self.trackName = trackName
+        self.noteCount = noteCount
+        self.firstNoteBeat = firstNoteBeat
+        self.lastNoteBeat = lastNoteBeat
+        self.firstNoteSeconds = firstNoteSeconds
+        self.lastNoteSeconds = lastNoteSeconds
+        self.truncated = truncated
+    }
+
+    public var jsonObject: [String: Any] {
+        var obj: [String: Any] = [
+            "track_id": trackId,
+            "track_name": trackName,
+            "note_count": noteCount,
+            "truncated": truncated
+        ]
+        obj["first_note_beat"] = firstNoteBeat.map { alRound($0, 4) as Any } ?? NSNull()
+        obj["last_note_beat"] = lastNoteBeat.map { alRound($0, 4) as Any } ?? NSNull()
+        obj["first_note_seconds"] = firstNoteSeconds.map { alRound($0, 4) as Any } ?? NSNull()
+        obj["last_note_seconds"] = lastNoteSeconds.map { alRound($0, 4) as Any } ?? NSNull()
+        return obj
+    }
+}
+
+public struct DAWMarkerSectionTrack: Equatable {
+    public var trackId: String
+    public var trackName: String
+    public var noteCount: Int
+
+    public init(trackId: String, trackName: String, noteCount: Int) {
+        self.trackId = trackId
+        self.trackName = trackName
+        self.noteCount = noteCount
+    }
+
+    public var jsonObject: [String: Any] {
+        return ["track_id": trackId, "track_name": trackName, "note_count": noteCount]
+    }
+}
+
+/// v0.9: tracks with MIDI notes inside each marker-defined section (marker tick to next marker tick).
+public struct DAWMarkerSectionActivity: Equatable {
+    public var markerId: String
+    public var markerName: String
+    public var startBeat: Double
+    public var endBeat: Double?
+    public var startSeconds: Double?
+    public var endSeconds: Double?
+    public var activeTracks: [DAWMarkerSectionTrack]
+
+    public init(markerId: String, markerName: String, startBeat: Double, endBeat: Double? = nil, startSeconds: Double? = nil, endSeconds: Double? = nil, activeTracks: [DAWMarkerSectionTrack] = []) {
+        self.markerId = markerId
+        self.markerName = markerName
+        self.startBeat = startBeat
+        self.endBeat = endBeat
+        self.startSeconds = startSeconds
+        self.endSeconds = endSeconds
+        self.activeTracks = activeTracks
+    }
+
+    public var jsonObject: [String: Any] {
+        var obj: [String: Any] = [
+            "marker_id": markerId,
+            "marker_name": markerName,
+            "start_beat": alRound(startBeat, 4),
+            "active_track_count": activeTracks.count,
+            "active_tracks": activeTracks.map { $0.jsonObject }
+        ]
+        obj["end_beat"] = endBeat.map { alRound($0, 4) as Any } ?? NSNull()
+        obj["start_seconds"] = startSeconds.map { alRound($0, 4) as Any } ?? NSNull()
+        obj["end_seconds"] = endSeconds.map { alRound($0, 4) as Any } ?? NSNull()
+        return obj
+    }
+}
+
 public struct DAWPluginParameter: Equatable {
     public var index: Int
     public var name: String
@@ -972,8 +1087,14 @@ public struct DAWSession: Equatable {
     public var keySignature: String?
     /// v0.7: mixer channel-strip names from Logic ProjectData (Audio 1, Input 1, Aux 1, ...).
     public var mixerStrips: [String]?
+    /// v0.9: Logic time-signature changes after the initial signature (empty when constant).
+    public var timeSignatureChanges: [DAWTimeSignatureChange]
+    /// v0.9: per-track MIDI note activity summary (Logic ProjectData note-event sequences).
+    public var trackActivity: [DAWTrackNoteActivity]?
+    /// v0.9: active tracks per marker-defined section (start marker tick to next marker tick).
+    public var markerSectionActivity: [DAWMarkerSectionActivity]?
 
-    public init(adapterId: String, dawName: String, dawVersion: String? = nil, source: String, live: Bool = false, projectName: String? = nil, projectPath: String? = nil, projectFormat: String? = nil, tempoBpm: Double? = nil, timeSignature: DAWTimeSignature? = nil, sampleRateHz: Double? = nil, playhead: DAWPlayhead? = nil, selection: DAWRange? = nil, loop: DAWLoopInfo? = nil, markers: [DAWMarker] = [], master: DAWTrack? = nil, tracks: [DAWTrack] = [], transport: DAWTransportInfo? = nil, warnings: [String] = [], tempoMap: [DAWTempoPoint] = [], mediaFiles: [DAWMediaFile]? = nil, mediaFilesTruncated: Bool? = nil, bundledMidi: [DAWBundledMidi]? = nil, keySignature: String? = nil, mixerStrips: [String]? = nil) {
+    public init(adapterId: String, dawName: String, dawVersion: String? = nil, source: String, live: Bool = false, projectName: String? = nil, projectPath: String? = nil, projectFormat: String? = nil, tempoBpm: Double? = nil, timeSignature: DAWTimeSignature? = nil, sampleRateHz: Double? = nil, playhead: DAWPlayhead? = nil, selection: DAWRange? = nil, loop: DAWLoopInfo? = nil, markers: [DAWMarker] = [], master: DAWTrack? = nil, tracks: [DAWTrack] = [], transport: DAWTransportInfo? = nil, warnings: [String] = [], tempoMap: [DAWTempoPoint] = [], mediaFiles: [DAWMediaFile]? = nil, mediaFilesTruncated: Bool? = nil, bundledMidi: [DAWBundledMidi]? = nil, keySignature: String? = nil, mixerStrips: [String]? = nil, timeSignatureChanges: [DAWTimeSignatureChange] = [], trackActivity: [DAWTrackNoteActivity]? = nil, markerSectionActivity: [DAWMarkerSectionActivity]? = nil) {
         self.adapterId = adapterId
         self.dawName = dawName
         self.dawVersion = dawVersion
@@ -999,6 +1120,9 @@ public struct DAWSession: Equatable {
         self.bundledMidi = bundledMidi
         self.keySignature = keySignature
         self.mixerStrips = mixerStrips
+        self.timeSignatureChanges = timeSignatureChanges
+        self.trackActivity = trackActivity
+        self.markerSectionActivity = markerSectionActivity
     }
 
     public func beats(fromSeconds seconds: Double) -> Double? {
@@ -1049,6 +1173,17 @@ public struct DAWSession: Equatable {
         obj["mixer_strips"] = mixerStrips ?? NSNull()
         obj["tempo_map"] = tempoMap.isEmpty ? NSNull() : tempoMap.map { $0.jsonObject }
         obj["time_signature"] = timeSignature?.jsonObject ?? NSNull()
+        obj["time_signature_changes"] = timeSignatureChanges.isEmpty ? NSNull() : timeSignatureChanges.map { $0.jsonObject }
+        if let activity = trackActivity {
+            var activityObj: [String: Any] = [
+                "tracks": activity.map { $0.jsonObject },
+                "basis": "Logic ProjectData의 qeSM(role 0x17) 트랙 시퀀스와 같은 idx의 qSvE(role 0x17) 노트 이벤트에서 집계한 참고용 요약입니다. 노트 위치는 시퀀스 기준 tick(960 PPQ, 프로젝트 시작 기준)이며 리전 배치 오프셋·노트 길이·음고·벨로시티 상세는 반영하지 않습니다."
+            ]
+            if let sections = markerSectionActivity {
+                activityObj["marker_sections"] = sections.map { $0.jsonObject }
+            }
+            obj["track_activity"] = activityObj
+        }
         obj["sample_rate_hz"] = sampleRateHz.map { alRound($0, 2) as Any } ?? NSNull()
         obj["playhead"] = playhead?.jsonObject ?? NSNull()
         obj["selection"] = selection?.jsonObject ?? NSNull()
@@ -1184,7 +1319,7 @@ public enum DAWDataCapabilities {
     public static let abletonLive: [String] = ableton + ["live_transport"]
 
     public static let logic: [String] = [
-        "session_globals", "tempo", "tempo_map", "time_signature", "sample_rate", "markers", "tracks", "media", "bundled_midi"
+        "session_globals", "tempo", "tempo_map", "time_signature", "time_signature_changes", "sample_rate", "markers", "track_activity", "tracks", "media", "bundled_midi"
     ]
 
     public static let proTools: [String] = [

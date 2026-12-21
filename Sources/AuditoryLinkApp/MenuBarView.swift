@@ -11,6 +11,7 @@ struct MenuBarView: View {
             header
             Divider().opacity(0.25)
             sourceRow
+            dawContextSection
             LevelMeterView(windows: app.meterWindows)
                 .frame(height: 46)
             HStack {
@@ -114,6 +115,85 @@ struct MenuBarView: View {
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundColor(.white.opacity(0.55))
         }
+    }
+
+    // v0.9: compact DAW context (project · BPM · time signature · key · markers) with copy and marker list.
+    private var dawContextSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("DAW 맥락")
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.5))
+                Spacer()
+                if let ctx = app.dawContext, ctx.connected {
+                    Button(app.dawContextCopied ? "복사됨" : "세션 복사") { app.copyDawContext() }
+                        .controlSize(.mini)
+                        .accessibilityIdentifier("daw-context-copy")
+                    Button(app.showDawMarkers ? "마커 숨기기" : "마커 보기") { app.showDawMarkers.toggle() }
+                        .controlSize(.mini)
+                        .accessibilityIdentifier("daw-markers-toggle")
+                }
+            }
+            if let ctx = app.dawContext, ctx.connected {
+                HStack(spacing: 6) {
+                    Text("\(ctx.adapterName ?? "DAW") · \(ctx.projectName ?? "?")")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.9))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                }
+                Text(ctx.summaryLine)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.7))
+                    .fixedSize(horizontal: false, vertical: true)
+                if ctx.timeSignatureChangeCount > 0 || ctx.noteTrackCount > 0 {
+                    HStack(spacing: 8) {
+                        if ctx.timeSignatureChangeCount > 0 {
+                            Text("박자표 변화 \(ctx.timeSignatureChangeCount)개")
+                                .font(.system(size: 10))
+                                .foregroundColor(Color(red: 0.55, green: 0.75, blue: 1.0))
+                        }
+                        if ctx.noteTrackCount > 0 {
+                            Text("노트 있는 트랙 \(ctx.noteTrackCount)")
+                                .font(.system(size: 10))
+                                .foregroundColor(.white.opacity(0.55))
+                        }
+                    }
+                }
+                if app.showDawMarkers {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(ctx.markers, id: \.id) { marker in
+                                HStack(spacing: 6) {
+                                    Text(marker.name)
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(.white.opacity(0.85))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(markerPositionText(marker))
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundColor(.white.opacity(0.5))
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 86)
+                }
+            } else {
+                Text(app.dawContext?.summaryLine ?? "DAW 미연결 · 오디오 출력 별칭(Main Mix)만 제공")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(0.55))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func markerPositionText(_ marker: DAWMarker) -> String {
+        var parts: [String] = []
+        if let b = marker.positionBeats { parts.append(String(format: "%.4g박", b)) }
+        if let s = marker.positionSeconds { parts.append(String(format: "%.1f초", s)) }
+        return parts.joined(separator: " · ")
     }
 
     private var policyRow: some View {

@@ -469,12 +469,53 @@ public struct LogicProjectDataTempoChange: Equatable {
     }
 }
 
+/// v0.9: a Logic time-signature entry from the qSvE role-1 sequence (80-byte header + 48-byte changes).
+public struct LogicProjectDataTimeSignature: Equatable {
+    public var tick: Int
+    public var numerator: Int
+    public var denominator: Int
+
+    public init(tick: Int, numerator: Int, denominator: Int) {
+        self.tick = tick
+        self.numerator = numerator
+        self.denominator = denominator
+    }
+}
+
+/// v0.9: a named qeSM role-0x17 sequence (track / MIDI sequence) with its record idx.
+/// `idx` matches the qSvE role-0x17 note-event sequence that belongs to the same sequence.
+public struct LogicProjectDataTrackSequence: Equatable {
+    public var idx: Int
+    public var name: String
+
+    public init(idx: Int, name: String) {
+        self.idx = idx
+        self.name = name
+    }
+}
+
+/// v0.9: note ticks (960 PPQ, from the sequence origin) read from a qSvE role-0x17 note-event sequence.
+public struct LogicProjectDataNoteSequence: Equatable {
+    public var idx: Int
+    public var noteCount: Int
+    public var noteTicks: [Int]
+    public var truncated: Bool
+
+    public init(idx: Int, noteCount: Int, noteTicks: [Int], truncated: Bool = false) {
+        self.idx = idx
+        self.noteCount = noteCount
+        self.noteTicks = noteTicks
+        self.truncated = truncated
+    }
+}
+
 /// Best-effort, read-only summary extracted from `Alternatives/<nnn>/ProjectData`.
 /// The file is a 24-byte header followed by a flat run of records. Each record has a 36-byte
 /// header (4-byte tag stored reversed at 0, classId u16 at +6, payloadSize u32 at +0x1C) followed
-/// by its payload. Only track names (qeSM sequences, classId 0x17), mixer channel-strip
-/// names (AuCO), timeline markers (qSvE classId 0x16 + qSxT names) and tempo events (qSvE
-/// classId 3) are read; everything else is skipped without touching the project.
+/// by its payload. Track names (qeSM sequences, classId 0x17), mixer channel-strip names (AuCO),
+/// timeline markers (qSvE classId 0x16 + qSxT names), tempo events (qSvE classId 3), time-signature
+/// changes (qSvE classId 1) and MIDI note-event ticks (qSvE classId 0x17) are read; everything
+/// else is skipped without touching the project.
 public struct LogicProjectDataSummary: Equatable {
     public var trackNames: [String]
     public var channelStripNames: [String]
@@ -484,8 +525,12 @@ public struct LogicProjectDataSummary: Equatable {
     public var markers: [LogicProjectDataMarker]
     public var tempoChanges: [LogicProjectDataTempoChange]
     public var markerFormatUnexpected: Bool
+    public var timeSignatures: [LogicProjectDataTimeSignature]
+    public var timeSignatureFormatUnexpected: Bool
+    public var trackSequences: [LogicProjectDataTrackSequence]
+    public var noteSequences: [LogicProjectDataNoteSequence]
 
-    public init(trackNames: [String], channelStripNames: [String], recordCount: Int, noteSequenceCount: Int, formatValid: Bool, markers: [LogicProjectDataMarker] = [], tempoChanges: [LogicProjectDataTempoChange] = [], markerFormatUnexpected: Bool = false) {
+    public init(trackNames: [String], channelStripNames: [String], recordCount: Int, noteSequenceCount: Int, formatValid: Bool, markers: [LogicProjectDataMarker] = [], tempoChanges: [LogicProjectDataTempoChange] = [], markerFormatUnexpected: Bool = false, timeSignatures: [LogicProjectDataTimeSignature] = [], timeSignatureFormatUnexpected: Bool = false, trackSequences: [LogicProjectDataTrackSequence] = [], noteSequences: [LogicProjectDataNoteSequence] = []) {
         self.trackNames = trackNames
         self.channelStripNames = channelStripNames
         self.recordCount = recordCount
@@ -494,6 +539,10 @@ public struct LogicProjectDataSummary: Equatable {
         self.markers = markers
         self.tempoChanges = tempoChanges
         self.markerFormatUnexpected = markerFormatUnexpected
+        self.timeSignatures = timeSignatures
+        self.timeSignatureFormatUnexpected = timeSignatureFormatUnexpected
+        self.trackSequences = trackSequences
+        self.noteSequences = noteSequences
     }
 }
 
@@ -679,15 +728,24 @@ public enum LogicProjectDataParser {
     public static let maxNameBytes = 400
     public static let maxMarkers = 64
     public static let maxTempoChanges = 64
+    public static let maxTimeSignatures = 64
+    public static let maxNoteSequences = 64
+    public static let maxNotesPerSequence = 4096
     private static let noteSequenceClassId: UInt16 = 0x17
     private static let markerSequenceClassId: UInt16 = 0x16
     private static let tempoSequenceClassId: UInt16 = 3
+    private static let timeSignatureSequenceClassId: UInt16 = 1
     private static let markerEventMarker: UInt32 = 0x12
     private static let tempoEventMarker: UInt32 = 0x60
+    private static let timeSignatureEventMarker: UInt32 = 0x30
     private static let markerEventBytes = 48
     private static let tempoEventBytes = 32
+    private static let timeSignatureHeaderBytes = 80
+    private static let timeSignatureChangeBytes = 48
+    private static let noteEventBytes = 32
     private static let sequenceTailBytes = 16
     private static let markerOriginTicks = 38400
+    private static let maxNoteTicks = 10_000_000
     /// Display-only container / placeholder sequence names that are not user tracks
     /// (Logic localises these: e.g. "Automation" → "오토 메이션", "Untitled" → "무제").
     private static let containerNameKeys: Set<String> = [
@@ -786,6 +844,68 @@ public enum LogicProjectDataParser {
         changes.sort { $0.tick < $1.tick }
     }
 
+    /// v0.9: time-signature sequence (qSvE classId 1): an 80-byte header holding the first signature
+    /// (denominator exponent at +0x0B, numerator at +0x0C, flag at +0x0F, position at +0x1C), then
+    /// one 48-byte record per change, then the 16-byte tail.
+    private static func parseTimeSignatureSequence(_ bytes: [UInt8], payloadStart: Int, payloadSize: Int, into out: inout [LogicProjectDataTimeSignature]) -> SequenceParseResult {
+        guard payloadSize >= 4, payloadStart + payloadSize <= bytes.count else { return .unexpected }
+        guard u32(bytes, payloadStart) == timeSignatureEventMarker else { return .notThisKind }
+        guard payloadSize >= timeSignatureHeaderBytes + sequenceTailBytes else { return .unexpected }
+        let body = payloadSize - sequenceTailBytes
+        let changeBytes = body - timeSignatureHeaderBytes
+        guard changeBytes >= 0, changeBytes % timeSignatureChangeBytes == 0 else { return .unexpected }
+        func entry(at base: Int) -> LogicProjectDataTimeSignature? {
+            let numerator = Int(bytes[base + 0x0C])
+            let exp = Int(bytes[base + 0x0B])
+            guard numerator >= 1, numerator <= 32, exp >= 0, exp <= 6 else { return nil }
+            let pos1C = Int(u32(bytes, base + 0x1C))
+            let pos04 = Int(u32(bytes, base + 0x04))
+            let pos = pos1C >= markerOriginTicks ? pos1C : pos04
+            let tick = pos >= markerOriginTicks ? pos - markerOriginTicks : 0
+            return LogicProjectDataTimeSignature(tick: tick, numerator: numerator, denominator: 1 << exp)
+        }
+        guard let first = entry(at: payloadStart) else { return .unexpected }
+        if out.count < maxTimeSignatures { out.append(first) }
+        var q = payloadStart + timeSignatureHeaderBytes
+        let limit = payloadStart + body
+        while q + timeSignatureChangeBytes <= limit {
+            guard u32(bytes, q) == timeSignatureEventMarker else { return .unexpected }
+            if let change = entry(at: q), out.count < maxTimeSignatures { out.append(change) }
+            q += timeSignatureChangeBytes
+        }
+        out.sort { $0.tick < $1.tick }
+        return .ok
+    }
+
+    /// v0.9: note events (32 bytes) inside a qSvE role-0x17 sequence. Position at +0x04 uses the
+    /// 38,400-tick origin; velocity +0x0B, pitch +0x0C. Other 0x17 payload kinds (e.g. Nacre's
+    /// 20/43-group automation-like sequences whose positions are out of range) are ignored (nil).
+    private static func parseNoteEventSequence(_ bytes: [UInt8], payloadStart: Int, payloadSize: Int, idx: Int) -> LogicProjectDataNoteSequence? {
+        guard payloadSize >= noteEventBytes + sequenceTailBytes, payloadStart + payloadSize <= bytes.count else { return nil }
+        let body = payloadSize - sequenceTailBytes
+        guard body % noteEventBytes == 0 else { return nil }
+        let total = body / noteEventBytes
+        guard total > 0 else { return nil }
+        var ticks: [Int] = []
+        ticks.reserveCapacity(min(total, maxNotesPerSequence))
+        var truncated = false
+        var q = payloadStart
+        let limit = payloadStart + body
+        while q + noteEventBytes <= limit {
+            let pos = Int(u32(bytes, q + 4))
+            let vel = Int(bytes[q + 0x0B])
+            let pitch = Int(bytes[q + 0x0C])
+            guard pos >= markerOriginTicks, pos <= markerOriginTicks + maxNoteTicks, pitch <= 127, vel >= 1, vel <= 127 else {
+                return nil
+            }
+            if ticks.count < maxNotesPerSequence { ticks.append(pos - markerOriginTicks) } else { truncated = true }
+            q += noteEventBytes
+        }
+        guard !ticks.isEmpty else { return nil }
+        ticks.sort()
+        return LogicProjectDataNoteSequence(idx: idx, noteCount: total, noteTicks: ticks, truncated: truncated)
+    }
+
     public static func parse(data: Data) -> LogicProjectDataSummary? {
         let bytes = [UInt8](data)
         guard bytes.count >= 0x18, bytes[0] == 0x23, bytes[1] == 0x47, bytes[2] == 0xC0, bytes[3] == 0xAB else { return nil }
@@ -802,16 +922,24 @@ public enum LogicProjectDataParser {
         var tempoChanges: [LogicProjectDataTempoChange] = []
         var markerNames: [Int: String] = [:]
         var markerFormatUnexpected = false
+        var timeSignatures: [LogicProjectDataTimeSignature] = []
+        var timeSignatureFormatUnexpected = false
+        var trackSequences: [LogicProjectDataTrackSequence] = []
+        var noteSequences: [LogicProjectDataNoteSequence] = []
         var invalid = false
         while pos + 0x24 <= bytes.count {
             let tag: [UInt8] = [bytes[pos + 3], bytes[pos + 2], bytes[pos + 1], bytes[pos]]
             let classId = u16(bytes, pos + 6)
+            let recordIdx = Int(u32(bytes, pos + 8))
             let payloadSize = Int(u32(bytes, pos + 0x1C))
             guard payloadSize <= bytes.count - pos - 0x24 else { invalid = true; break }
             if tag == mseqTag && classId == noteSequenceClassId {
                 noteSequenceCount += 1
-                if trackNames.count < maxNames, let name = sequenceName(bytes, recordOffset: pos), !containerNameKeys.contains(normalizedKey(name)) {
-                    if trackNames.last != name { trackNames.append(name) }
+                if let name = sequenceName(bytes, recordOffset: pos), !containerNameKeys.contains(normalizedKey(name)) {
+                    if trackSequences.count < maxNames {
+                        trackSequences.append(LogicProjectDataTrackSequence(idx: recordIdx, name: name))
+                    }
+                    if trackNames.count < maxNames, trackNames.last != name { trackNames.append(name) }
                 }
             } else if tag == aucoTag {
                 if strips.count < maxNames, let name = channelStripName(bytes, recordOffset: pos), !strips.contains(name) {
@@ -825,6 +953,15 @@ public enum LogicProjectDataParser {
             } else if tag == svqTag && classId == tempoSequenceClassId {
                 if tempoChanges.count < maxTempoChanges {
                     parseTempoSequence(bytes, payloadStart: pos + 0x24, payloadSize: payloadSize, into: &tempoChanges)
+                }
+            } else if tag == svqTag && classId == timeSignatureSequenceClassId {
+                if timeSignatures.count < maxTimeSignatures {
+                    let result = parseTimeSignatureSequence(bytes, payloadStart: pos + 0x24, payloadSize: payloadSize, into: &timeSignatures)
+                    if result == .unexpected { timeSignatureFormatUnexpected = true }
+                }
+            } else if tag == svqTag && classId == noteSequenceClassId {
+                if noteSequences.count < maxNoteSequences, let seq = parseNoteEventSequence(bytes, payloadStart: pos + 0x24, payloadSize: payloadSize, idx: recordIdx) {
+                    noteSequences.append(seq)
                 }
             } else if tag == txsTag {
                 let link = Int(u16(bytes, pos + 0x0A))
@@ -845,7 +982,7 @@ public enum LogicProjectDataParser {
         }
         markers.sort { $0.tick < $1.tick }
         let formatValid = !invalid && pos == bytes.count && recordCount > 0
-        return LogicProjectDataSummary(trackNames: trackNames, channelStripNames: strips, recordCount: recordCount, noteSequenceCount: noteSequenceCount, formatValid: formatValid, markers: markers, tempoChanges: tempoChanges, markerFormatUnexpected: markerFormatUnexpected)
+        return LogicProjectDataSummary(trackNames: trackNames, channelStripNames: strips, recordCount: recordCount, noteSequenceCount: noteSequenceCount, formatValid: formatValid, markers: markers, tempoChanges: tempoChanges, markerFormatUnexpected: markerFormatUnexpected, timeSignatures: timeSignatures, timeSignatureFormatUnexpected: timeSignatureFormatUnexpected, trackSequences: trackSequences, noteSequences: noteSequences)
     }
 }
 
@@ -931,7 +1068,7 @@ public enum LogicProjectParser {
             }
         }
         var warnings: [String] = [
-            "Logic .logicx는 plist 메타데이터(템포·박자표·샘플레이트·트랙 수·키·Logic 버전), DisplayState의 트랙 이름, ProjectData의 트랙 이름·믹서 채널 스트립 이름·타임라인 마커(이름·박·시간)·템포 이벤트, 번들 내 Media/ 파일 목록과 .mid 요약을 추출합니다. ProjectData의 플러그인·클립·MIDI 노트·오토메이션은 파싱하지 않습니다."
+            "Logic .logicx는 plist 메타데이터(템포·박자표·샘플레이트·트랙 수·키·Logic 버전), DisplayState의 트랙 이름, ProjectData의 트랙 이름·믹서 채널 스트립 이름·타임라인 마커(이름·박·시간)·템포 이벤트·박자표 변화·트랙별 MIDI 노트 활동(노트 수·마커 구간별 활성 트랙), 번들 내 Media/ 파일 목록과 .mid 요약을 추출합니다. ProjectData의 플러그인·클립·오디오 리전(gRuA)·노트 상세(음고·길이·벨로시티)·오토메이션은 파싱하지 않습니다."
         ]
 
         // DisplayState.plist is undocumented; best-effort extraction of track names.
@@ -962,6 +1099,12 @@ public enum LogicProjectParser {
                 if summary.markerFormatUnexpected {
                     warnings.append("ProjectData 마커 시퀀스(qSvE 0x16)의 이벤트 레이아웃이 예상과 달라 일부 마커만 해석했습니다.")
                 }
+                if summary.timeSignatureFormatUnexpected {
+                    warnings.append("ProjectData 박자표 시퀀스(qSvE classId 1)의 레이아웃이 예상과 달라 일부 박자표만 해석했습니다.")
+                }
+                if summary.noteSequences.contains(where: { $0.truncated }) {
+                    warnings.append("ProjectData 노트 이벤트 시퀀스가 시퀀스당 \(LogicProjectDataParser.maxNotesPerSequence)개를 넘어 일부 노트만 집계했습니다.")
+                }
             } else {
                 warnings.append("ProjectData 형식을 해석하지 못했습니다(손상되었거나 새 버전 형식).")
             }
@@ -969,8 +1112,12 @@ public enum LogicProjectParser {
             warnings.append("ProjectData가 너무 커서(>\(LogicProjectDataParser.maxFileBytes) B) 읽지 않았습니다.")
         }
         // v0.8: timeline markers (qSvE classId 0x16 events + qSxT RTF names) and tempo map.
+        // v0.9: time-signature changes (qSvE classId 1) and per-track MIDI note activity (qSvE 0x17).
         var logicMarkers: [DAWMarker] = []
         var logicTempoMap: [DAWTempoPoint] = []
+        var logicTimeSignatureChanges: [DAWTimeSignatureChange] = []
+        var logicTrackActivity: [DAWTrackNoteActivity] = []
+        var logicMarkerSections: [DAWMarkerSectionActivity] = []
         if let summary = projectSummary {
             if !summary.tempoChanges.isEmpty {
                 let baseBpm = tempo ?? summary.tempoChanges[0].bpm
@@ -993,14 +1140,14 @@ public enum LogicProjectParser {
                     logicTempoMap = points
                 }
             }
-            if !summary.markers.isEmpty {
-                let beatToSeconds: (Double) -> Double? = { beats in
-                    if logicTempoMap.count > 1 {
-                        return DAWTempoMap(points: logicTempoMap).seconds(fromBeats: beats)
-                    }
-                    guard let bpm = tempo ?? summary.tempoChanges.first?.bpm, bpm > 0 else { return nil }
-                    return beats * 60.0 / bpm
+            let beatToSeconds: (Double) -> Double? = { beats in
+                if logicTempoMap.count > 1 {
+                    return DAWTempoMap(points: logicTempoMap).seconds(fromBeats: beats)
                 }
+                guard let bpm = tempo ?? summary.tempoChanges.first?.bpm, bpm > 0 else { return nil }
+                return beats * 60.0 / bpm
+            }
+            if !summary.markers.isEmpty {
                 for (i, marker) in summary.markers.enumerated() {
                     let beats = Double(marker.tick) / 960.0
                     logicMarkers.append(DAWMarker(
@@ -1012,6 +1159,84 @@ public enum LogicProjectParser {
                         endBeats: nil,
                         endSeconds: nil,
                         color: nil
+                    ))
+                }
+            }
+            // Time-signature changes: drop the initial signature and consecutive duplicates.
+            let sortedSignatures = summary.timeSignatures.sorted { $0.tick < $1.tick }
+            var previousSignature: LogicProjectDataTimeSignature? = sortedSignatures.first
+            for ts in sortedSignatures.dropFirst() {
+                if let prev = previousSignature, prev.numerator == ts.numerator, prev.denominator == ts.denominator { continue }
+                previousSignature = ts
+                let beats = Double(ts.tick) / 960.0
+                logicTimeSignatureChanges.append(DAWTimeSignatureChange(beat: beats, timeSeconds: beatToSeconds(beats), numerator: ts.numerator, denominator: ts.denominator))
+            }
+            // Per-track note activity: pair a named qeSM track sequence with the qSvE note sequence
+            // that shares its record idx.
+            var notesByIdx: [Int: LogicProjectDataNoteSequence] = [:]
+            for seq in summary.noteSequences where notesByIdx[seq.idx] == nil { notesByIdx[seq.idx] = seq }
+            var usedTrackIndexes = Set<Int>()
+            var trackTicks: [(trackId: String, name: String, ticks: [Int])] = []
+            for seq in summary.trackSequences {
+                var matchedIndex: Int? = nil
+                for (i, n) in names.enumerated() where n == seq.name && !usedTrackIndexes.contains(i) {
+                    matchedIndex = i
+                    break
+                }
+                let trackId: String
+                if let i = matchedIndex {
+                    usedTrackIndexes.insert(i)
+                    trackId = "logic-track-\(i + 1)"
+                } else {
+                    trackId = "logic-seq-\(seq.idx)"
+                }
+                let notes = notesByIdx[seq.idx]
+                let ticks = notes?.noteTicks ?? []
+                let firstBeat = ticks.first.map { Double($0) / 960.0 }
+                let lastBeat = ticks.last.map { Double($0) / 960.0 }
+                logicTrackActivity.append(DAWTrackNoteActivity(
+                    trackId: trackId,
+                    trackName: seq.name,
+                    noteCount: notes?.noteCount ?? 0,
+                    firstNoteBeat: firstBeat,
+                    lastNoteBeat: lastBeat,
+                    firstNoteSeconds: firstBeat.flatMap { beatToSeconds($0) },
+                    lastNoteSeconds: lastBeat.flatMap { beatToSeconds($0) },
+                    truncated: notes?.truncated ?? false
+                ))
+                if !ticks.isEmpty { trackTicks.append((trackId: trackId, name: seq.name, ticks: ticks)) }
+            }
+            if !summary.markers.isEmpty && !trackTicks.isEmpty {
+                let sortedMarkers = summary.markers.sorted { $0.tick < $1.tick }
+                for (i, marker) in sortedMarkers.enumerated() {
+                    let startTick = marker.tick
+                    let endTick: Int? = i + 1 < sortedMarkers.count ? sortedMarkers[i + 1].tick : nil
+                    var active: [DAWMarkerSectionTrack] = []
+                    for t in trackTicks {
+                        let count: Int
+                        if let end = endTick {
+                            count = t.ticks.filter { $0 >= startTick && $0 < end }.count
+                        } else {
+                            count = t.ticks.filter { $0 >= startTick }.count
+                        }
+                        if count > 0 {
+                            active.append(DAWMarkerSectionTrack(trackId: t.trackId, trackName: t.name, noteCount: count))
+                        }
+                    }
+                    active.sort { a, b in
+                        if a.noteCount != b.noteCount { return a.noteCount > b.noteCount }
+                        return a.trackName < b.trackName
+                    }
+                    let startBeat = Double(startTick) / 960.0
+                    let endBeat = endTick.map { Double($0) / 960.0 }
+                    logicMarkerSections.append(DAWMarkerSectionActivity(
+                        markerId: "logic-marker-\(i + 1)",
+                        markerName: marker.name ?? "Marker \(i + 1)",
+                        startBeat: startBeat,
+                        endBeat: endBeat,
+                        startSeconds: beatToSeconds(startBeat),
+                        endSeconds: endBeat.flatMap { beatToSeconds($0) },
+                        activeTracks: active
                     ))
                 }
             }
@@ -1078,7 +1303,10 @@ public enum LogicProjectParser {
             mediaFilesTruncated: mediaScan.truncated,
             bundledMidi: mediaScan.midi,
             keySignature: keySignature,
-            mixerStrips: (projectSummary?.channelStripNames.isEmpty == false) ? projectSummary?.channelStripNames : nil
+            mixerStrips: (projectSummary?.channelStripNames.isEmpty == false) ? projectSummary?.channelStripNames : nil,
+            timeSignatureChanges: logicTimeSignatureChanges,
+            trackActivity: logicTrackActivity.isEmpty ? nil : logicTrackActivity,
+            markerSectionActivity: logicMarkerSections.isEmpty ? nil : logicMarkerSections
         )
     }
 
@@ -1155,14 +1383,17 @@ public final class LogicAdapter {
                         "logic_process_running": processInfo.running,
                         "logic_process_ids": processInfo.processIdentifiers.map { Int($0) },
                         "open_logicx_paths": processInfo.openProjectPaths,
-                        "extracted": ["tempo", "time_signature", "sample_rate", "track_count", "track_names", "key_signature", "mixer_strips", "markers", "tempo_changes", "logic_version", "media_files", "bundled_midi"],
+                        "extracted": ["tempo", "time_signature", "time_signature_changes", "sample_rate", "track_count", "track_names", "key_signature", "mixer_strips", "markers", "tempo_changes", "track_activity", "logic_version", "media_files", "bundled_midi"],
                         "media_file_count": session.mediaFiles?.count ?? 0,
                         "bundled_midi_count": session.bundledMidi?.count ?? 0,
                         "key_signature": session.keySignature ?? NSNull(),
                         "mixer_strip_count": session.mixerStrips?.count ?? 0,
                         "marker_count": session.markers.count,
                         "tempo_map_count": session.tempoMap.count,
-                        "not_extracted": ["ProjectData: plugins", "clips", "midi_notes", "automation", "playhead"]
+                        "time_signature_change_count": session.timeSignatureChanges.count,
+                        "track_activity_count": session.trackActivity?.count ?? 0,
+                        "marker_section_count": session.markerSectionActivity?.count ?? 0,
+                        "not_extracted": ["ProjectData: plugins", "clips", "audio_regions_gRuA", "midi_note_details", "automation", "playhead"]
                     ]
                     let probe = DAWAdapterProbe(
                         id: "logic",
