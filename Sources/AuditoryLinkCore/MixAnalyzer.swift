@@ -210,15 +210,17 @@ public enum MixAnalyzer {
     }
 
     /// Compares an `analyze()` result with a genre target profile. Deterministic observed deviations only.
+    /// v0.10: a silent range (`silent_range` flag) has no measurable tone/loudness metrics — all rows stay null.
     public static func compareToTarget(analysis: [String: Any], profile: GenreTargetProfile) -> [String: Any] {
-        let lufs = nestedNumber(analysis, ["loudness", "integrated_lufs"])
-        let crest = nestedNumber(analysis, ["levels", "crest_factor_db"])
-        let low = nestedNumber(analysis, ["tone_balance", "low_share_pct"])
-        let lowMid = nestedNumber(analysis, ["tone_balance", "low_mid_share_pct"])
-        let mid = nestedNumber(analysis, ["tone_balance", "mid_share_pct"])
-        let high = nestedNumber(analysis, ["tone_balance", "high_share_pct"])
-        let air = nestedNumber(analysis, ["tone_balance", "air_share_pct"])
-        let tilt = nestedNumber(analysis, ["tone_balance", "tilt_db"])
+        let isSilent = (analysis["flags"] as? [String] ?? []).contains("silent_range")
+        let lufs = isSilent ? nil : nestedNumber(analysis, ["loudness", "integrated_lufs"])
+        let crest = isSilent ? nil : nestedNumber(analysis, ["levels", "crest_factor_db"])
+        let low = isSilent ? nil : nestedNumber(analysis, ["tone_balance", "low_share_pct"])
+        let lowMid = isSilent ? nil : nestedNumber(analysis, ["tone_balance", "low_mid_share_pct"])
+        let mid = isSilent ? nil : nestedNumber(analysis, ["tone_balance", "mid_share_pct"])
+        let high = isSilent ? nil : nestedNumber(analysis, ["tone_balance", "high_share_pct"])
+        let air = isSilent ? nil : nestedNumber(analysis, ["tone_balance", "air_share_pct"])
+        let tilt = isSilent ? nil : nestedNumber(analysis, ["tone_balance", "tilt_db"])
 
         func metricRow(_ measured: Double?, min: Double, max: Double, unit: String) -> [String: Any] {
             let center = (min + max) / 2.0
@@ -353,6 +355,10 @@ public enum MixAnalyzer {
     /// 0 inside [min, max], otherwise (out-of-range amount) / (target range width).
     /// Dimensionless (target-range widths); lower is closer to the genre target.
     public static func targetDistance(analysis: [String: Any], profile: GenreTargetProfile) -> (total: Double, perMetric: [String: Double], matched: Bool, measuredCount: Int) {
+        // A silent range has no measurable tone/loudness metrics (shares are 0 only because there is no signal).
+        if (analysis["flags"] as? [String] ?? []).contains("silent_range") {
+            return (0.0, [:], false, 0)
+        }
         var perMetric: [String: Double] = [:]
         var total = 0.0
         var measuredCount = 0

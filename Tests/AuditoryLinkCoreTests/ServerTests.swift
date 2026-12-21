@@ -796,6 +796,10 @@ final class ServerTests: XCTestCase {
         XCTAssertNotNil(toneBalance["air_share_pct"] as? [String: Any])
         XCTAssertNil(json["target_convergence"])
 
+        let auditEntries = server.audit.readEntries().filter { ($0["tool"] as? String) == "compare_ranges" }
+        XCTAssertEqual(auditEntries.count, 1)
+        XCTAssertEqual(auditEntries.first?["result"] as? String, "ok")
+
         // v0.10: target_genre adds target_convergence (A → B distance to the genre target).
         let targeted = await httpCall(server: server, method: "POST", path: "/v1/compare", body: ["session_id": sid, "range_id_a": rangeA, "range_id_b": rangeB, "target_genre": "R&B"])
         XCTAssertEqual(targeted.status, 200, "error: \(targeted.json)")
@@ -816,10 +820,6 @@ final class ServerTests: XCTestCase {
         let badType = await httpCall(server: server, method: "POST", path: "/v1/compare", body: ["session_id": sid, "range_id_a": rangeA, "range_id_b": rangeB, "target_genre": 42])
         XCTAssertEqual(badType.status, 400)
         XCTAssertEqual(errorCode(badType.json), "BAD_REQUEST")
-
-        let auditEntries = server.audit.readEntries().filter { ($0["tool"] as? String) == "compare_ranges" }
-        XCTAssertEqual(auditEntries.count, 1)
-        XCTAssertEqual(auditEntries.first?["result"] as? String, "ok")
 
         // Validation: missing/unknown/mismatched ranges.
         let missing = await httpCall(server: server, method: "POST", path: "/v1/compare", body: ["session_id": sid, "range_id_a": rangeA])

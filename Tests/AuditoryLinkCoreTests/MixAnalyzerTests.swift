@@ -518,7 +518,8 @@ final class MixAnalyzerTests: XCTestCase {
 
     func testTargetConvergenceJudgesImprovedAndRegressedMetricsDeterministically() {
         let pop = MixAnalyzer.resolveTargetProfile("pop")!
-        // A: every metric out of range. B: all within pop ranges. C: low/loudness/tilt pushed past B.
+        // A: every metric out of range. B: closer — low 33 (+3 above 30) and mid 36 (+4 above 32) stay above pop range.
+        // C: low / loudness / tilt pushed further past B.
         let a = syntheticTargetAnalysis(low: 40, lowMid: 5, mid: 40, high: 10, air: 5, lufs: -5, crest: 5)
         let b = syntheticTargetAnalysis(low: 33, lowMid: 12, mid: 36, high: 18, air: 13, lufs: -12, crest: 10)
         let c = syntheticTargetAnalysis(low: 45, lowMid: 12, mid: 36, high: 18, air: 13, lufs: -4, crest: 10)
@@ -528,10 +529,11 @@ final class MixAnalyzerTests: XCTestCase {
         let da = doubleValue(ab["distance_a"]) ?? -1
         let db = doubleValue(ab["distance_b"]) ?? -1
         XCTAssertGreaterThan(da, 0.0)
-        XCTAssertEqual(db, 0.0, accuracy: 0.0001)
+        // low: (33−30)/8 = 0.375; mid: (36−32)/8 = 0.5; every other metric is within range.
+        XCTAssertEqual(db, 0.875, accuracy: 0.001)
         XCTAssertEqual(doubleValue(ab["delta_distance"]) ?? 9, db - da, accuracy: 0.001)
         XCTAssertEqual(ab["converged"] as? Bool, true)
-        XCTAssertEqual(ab["b_within_target"] as? Bool, true)
+        XCTAssertEqual(ab["b_within_target"] as? Bool, false)
         XCTAssertEqual(ab["a_within_target"] as? Bool, false)
         XCTAssertEqual(ab["measured_metric_count"] as? Int, 8)
         XCTAssertEqual(ab["improved_metrics"] as? [String], [
@@ -636,11 +638,15 @@ final class MixAnalyzerTests: XCTestCase {
         XCTAssertTrue(clippedHints.contains { $0.contains("DC 오프셋 경고 dc_offset") }, "\(clippedHints)")
         XCTAssertTrue(clippedHints.contains { $0.contains("스테레오 밸런스 경고 stereo_imbalance") }, "\(clippedHints)")
 
-        // Silent range gets its own hint instead of metric hints.
+        // Silent range: no measurable metrics, one silent hint plus the follow-up compare hint.
         let zeros = [Float](repeating: 0, count: 24000)
         let silent = MixAnalyzer.analyze(left: zeros, right: zeros, durationMs: 500, targetGenre: "pop")
-        let silentHints = (silent["target_comparison"] as? [String: Any] ?? [:])["actionable_hints"] as? [String] ?? []
+        let silentTarget = silent["target_comparison"] as? [String: Any] ?? [:]
+        let silentHints = silentTarget["actionable_hints"] as? [String] ?? []
+        XCTAssertEqual(silentHints.count, 2, "\(silentHints)")
         XCTAssertTrue(silentHints.contains { $0.contains("무음 구간 silent_range") }, "\(silentHints)")
         XCTAssertFalse(silentHints.contains { $0.contains("중역 mid") }, "\(silentHints)")
+        XCTAssertEqual(silentTarget["measured_metric_count"] as? Int, 0)
+        XCTAssertTrue((silentTarget["summary"] as? String ?? "").contains("no measurable metrics"))
     }
 }
