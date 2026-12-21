@@ -793,24 +793,31 @@ final class LogicProjectDataStructureV09Tests: XCTestCase {
             logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Smoked organ"), idx: 1024),
             logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "*오토 메이션"), idx: 2048),
             logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Celesta"), idx: 3072),
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Night kit"), idx: 4096),
             logicProjectDataRecord(tag: "EvSq", classId: 0x17, payload: logicNoteSequencePayload([
                 logicNoteEvent(tick: 960, pitch: 60), logicNoteEvent(tick: 0, pitch: 62), logicNoteEvent(tick: 15360, pitch: 64)
             ]), idx: 1024),
-            // Non-note 0x17 sequence (velocity 0 fails note validation) is ignored without failing the parse.
+            // Non-note 0x17 sequence (all events fail the note check) is ignored without failing the parse.
             logicProjectDataRecord(tag: "EvSq", classId: 0x17, payload: logicNoteSequencePayload([
                 logicNoteEvent(tick: 0, pitch: 60, velocity: 0)
             ]), idx: 2048),
             logicProjectDataRecord(tag: "EvSq", classId: 0x17, payload: logicNoteSequencePayload([
                 logicNoteEvent(tick: 15360, pitch: 72), logicNoteEvent(tick: 15361, pitch: 74)
             ]), idx: 3072),
+            // One odd leading event (velocity 0, like Nacre's Night kit) is skipped; the rest counts.
+            logicProjectDataRecord(tag: "EvSq", classId: 0x17, payload: logicNoteSequencePayload([
+                logicNoteEvent(tick: 0, pitch: 0, velocity: 0), logicNoteEvent(tick: 0, pitch: 36), logicNoteEvent(tick: 960, pitch: 38)
+            ]), idx: 4096),
         ])
         let summary = LogicProjectDataParser.parse(data: data)
-        XCTAssertEqual(summary?.trackNames, ["Smoked organ", "Celesta"])
-        XCTAssertEqual(summary?.trackSequences.map { $0.idx }, [1024, 3072])
-        XCTAssertEqual(summary?.noteSequences.count, 2)
+        XCTAssertEqual(summary?.trackNames, ["Smoked organ", "Celesta", "Night kit"])
+        XCTAssertEqual(summary?.trackSequences.map { $0.idx }, [1024, 3072, 4096])
+        XCTAssertEqual(summary?.noteSequences.count, 3)
         XCTAssertEqual(summary?.noteSequences.first { $0.idx == 1024 }?.noteCount, 3)
         XCTAssertEqual(summary?.noteSequences.first { $0.idx == 1024 }?.noteTicks, [0, 960, 15360])
         XCTAssertEqual(summary?.noteSequences.first { $0.idx == 3072 }?.noteCount, 2)
+        XCTAssertEqual(summary?.noteSequences.first { $0.idx == 4096 }?.noteCount, 2)
+        XCTAssertEqual(summary?.noteSequences.first { $0.idx == 4096 }?.noteTicks, [0, 960])
         XCTAssertNil(summary?.noteSequences.first { $0.idx == 2048 })
     }
 

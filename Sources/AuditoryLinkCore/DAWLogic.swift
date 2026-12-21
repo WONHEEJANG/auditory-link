@@ -878,8 +878,9 @@ public enum LogicProjectDataParser {
     }
 
     /// v0.9: note events (32 bytes) inside a qSvE role-0x17 sequence. Position at +0x04 uses the
-    /// 38,400-tick origin; velocity +0x0B, pitch +0x0C. Other 0x17 payload kinds (e.g. Nacre's
-    /// 20/43-group automation-like sequences whose positions are out of range) are ignored (nil).
+    /// 38,400-tick origin; velocity +0x0B, pitch +0x0C. Events that fail the note-shaped check are
+    /// skipped; the payload counts as a note sequence only when at least half the events are valid
+    /// (Nacre's automation-like 20/43-group sequences have 0 valid events and are ignored).
     private static func parseNoteEventSequence(_ bytes: [UInt8], payloadStart: Int, payloadSize: Int, idx: Int) -> LogicProjectDataNoteSequence? {
         guard payloadSize >= noteEventBytes + sequenceTailBytes, payloadStart + payloadSize <= bytes.count else { return nil }
         let body = payloadSize - sequenceTailBytes
@@ -888,6 +889,7 @@ public enum LogicProjectDataParser {
         guard total > 0 else { return nil }
         var ticks: [Int] = []
         ticks.reserveCapacity(min(total, maxNotesPerSequence))
+        var validCount = 0
         var truncated = false
         var q = payloadStart
         let limit = payloadStart + body
@@ -895,15 +897,15 @@ public enum LogicProjectDataParser {
             let pos = Int(u32(bytes, q + 4))
             let vel = Int(bytes[q + 0x0B])
             let pitch = Int(bytes[q + 0x0C])
-            guard pos >= markerOriginTicks, pos <= markerOriginTicks + maxNoteTicks, pitch <= 127, vel >= 1, vel <= 127 else {
-                return nil
+            if pos >= markerOriginTicks, pos <= markerOriginTicks + maxNoteTicks, pitch <= 127, vel >= 1, vel <= 127 {
+                validCount += 1
+                if ticks.count < maxNotesPerSequence { ticks.append(pos - markerOriginTicks) } else { truncated = true }
             }
-            if ticks.count < maxNotesPerSequence { ticks.append(pos - markerOriginTicks) } else { truncated = true }
             q += noteEventBytes
         }
-        guard !ticks.isEmpty else { return nil }
+        guard validCount > 0, validCount * 2 >= total else { return nil }
         ticks.sort()
-        return LogicProjectDataNoteSequence(idx: idx, noteCount: total, noteTicks: ticks, truncated: truncated)
+        return LogicProjectDataNoteSequence(idx: idx, noteCount: validCount, noteTicks: ticks, truncated: truncated)
     }
 
     public static func parse(data: Data) -> LogicProjectDataSummary? {
