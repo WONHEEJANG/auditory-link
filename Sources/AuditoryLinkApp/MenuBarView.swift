@@ -4,6 +4,7 @@ import AuditoryLinkCore
 
 struct MenuBarView: View {
     @EnvironmentObject var app: AppState
+    @State private var copiedConfigLabel: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -24,6 +25,7 @@ struct MenuBarView: View {
             Divider().opacity(0.25)
             policyRow
             recipientsSection
+            mcpSetupSection
             sourcePicker
             statusDetailRow
             buttons
@@ -111,6 +113,55 @@ struct MenuBarView: View {
             }
             .toggleStyle(.switch)
             .controlSize(.mini)
+        }
+    }
+
+    private var mcpCommandPath: String {
+        let bundled = Bundle.main.bundlePath + "/Contents/MacOS/auditory-link-mcp"
+        return FileManager.default.isExecutableFile(atPath: bundled) ? bundled : MCPConfigSnippets.defaultMCPPath
+    }
+
+    private func copyConfig(_ label: String, _ text: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        copiedConfigLabel = label
+    }
+
+    private var mcpSetupSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("MCP 연결")
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.5))
+                Spacer()
+                if let copied = copiedConfigLabel {
+                    Text("복사됨: \(copied)")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundColor(Color(red: 0.45, green: 0.92, blue: 0.62))
+                }
+            }
+            HStack(spacing: 6) {
+                Button("Claude Desktop") {
+                    copyConfig("Claude Desktop", MCPConfigSnippets.claudeDesktop(commandPath: mcpCommandPath))
+                }
+                .controlSize(.mini)
+                .accessibilityIdentifier("mcp-copy-claude")
+                Button("Codex") {
+                    copyConfig("Codex", MCPConfigSnippets.codexTOML(commandPath: mcpCommandPath))
+                }
+                .controlSize(.mini)
+                .accessibilityIdentifier("mcp-copy-codex")
+                Button("기타 JSON") {
+                    copyConfig("JSON", MCPConfigSnippets.genericJSON(commandPath: mcpCommandPath))
+                }
+                .controlSize(.mini)
+                .accessibilityIdentifier("mcp-copy-generic")
+            }
+            Text("설정 파일: \(MCPConfigSnippets.claudeDesktopConfigHint) · \(MCPConfigSnippets.codexConfigHint)")
+                .font(.system(size: 9.5))
+                .foregroundColor(.white.opacity(0.4))
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

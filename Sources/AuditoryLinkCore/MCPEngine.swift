@@ -65,7 +65,7 @@ public final class URLSessionTransport: HTTPTransport {
 /// loopback HTTP API using the per-install token from endpoint.json.
 public final class MCPEngine {
     public static let serverName = "auditory-link"
-    public static let serverVersion = "0.5.0"
+    public static let serverVersion = "0.6.0"
     public static let supportedProtocolVersions = ["2024-11-05", "2025-03-26", "2025-06-18"]
     public static let latestProtocolVersion = "2025-06-18"
 
@@ -123,7 +123,7 @@ public final class MCPEngine {
                 "protocolVersion": negotiatedProtocolVersion,
                 "capabilities": ["tools": ["listChanged": false]],
                 "serverInfo": ["name": MCPEngine.serverName, "version": MCPEngine.serverVersion],
-                "instructions": "Auditory Link는 DAW의 최근 오디오(측정값·스펙트로그램·승인된 원음)와 DAW 세션 데이터를 기존 AI 에이전트에 전달하는 로컬 MCP 서버입니다. 순서: get_capabilities → get_session(detail=\"summary\"|\"full\", track_ids 선택) → (필요 시) get_track_detail / get_midi_notes → measure_range → get_audio 또는 get_spectrogram. get_session은 DAW 어댑터가 연결되면 세션 전역(DAW·프로젝트·템포·박자표·샘플레이트·플레이헤드·선택 구간·루프·마커·마스터 버스)과 트랙 목록(id·이름·유형·음소거·솔로·암·볼륨 dB·팬·색·입출력 라우팅·플러그인·센드·클립)을 반환합니다. detail=\"full\"은 플러그인 체인/파라미터·센드·클립을 포함하고, get_track_detail은 한 트랙의 플러그인 파라미터·오토메이션 커브·클립·선택적 MIDI 노트를, get_midi_notes는 [pitch, velocity, startBeat, durationBeats, channel] 배열을 반환합니다. DAW 어댑터가 없으면 트랙은 Main Mix 별칭 1개이고 상세 툴은 UNSUPPORTED를 반환합니다. get_audio(원음 WAV)는 사용자의 1회 승인이 필요하며, 승인 전 호출은 isError:true와 error.code=APPROVAL_PENDING을 반환합니다. 사용자가 앱 승인 창에서 허용한 뒤 30초 안에 같은 인자로 다시 호출하세요. 승인 요청이 만료되거나 거절되면 같은 수신처·세션은 60초 쿨다운에 들어가, 그 동안 get_audio는 새 승인 창 없이 POLICY_DENIED(reason=approval_cooldown, retry_after_seconds 포함)를 반환하므로 retry_after_seconds 뒤에 다시 시도하세요. 오류 코드: NO_SIGNAL, NOT_ENOUGH_AUDIO, STALE_RANGE, POLICY_DENIED, APPROVAL_PENDING, UNSUPPORTED, TOO_LARGE, NOT_FOUND, BAD_REQUEST."
+                "instructions": "Auditory Link는 DAW의 최근 오디오(측정값·스펙트로그램·승인된 원음)와 DAW 세션 데이터를 기존 AI 에이전트에 전달하는 로컬 MCP 서버입니다. 순서: get_capabilities → get_session(detail=\"summary\"|\"full\", track_ids 선택) → (필요 시) get_track_detail / get_midi_notes → measure_range → analyze_range(믹스 진단: 클리핑/헤드룸·크레스트·모노 위상 상관·스테레오 밸런스·LUFS 라우드니스·8밴드 스펙트럼 밸런스·플래그, 승인 불요) → get_spectrogram 또는 get_audio. get_session은 DAW 어댑터가 연결되면 세션 전역(DAW·프로젝트·템포·박자표·샘플레이트·플레이헤드·선택 구간·루프·마커·마스터 버스)과 트랙 목록(id·이름·유형·음소거·솔로·암·볼륨 dB·팬·색·입출력 라우팅·플러그인·센드·클립)을 반환합니다. detail=\"full\"은 플러그인 체인/파라미터·센드·클립을 포함하고, get_track_detail은 한 트랙의 플러그인 파라미터·오토메이션 커브·클립·선택적 MIDI 노트를, get_midi_notes는 [pitch, velocity, startBeat, durationBeats, channel] 배열을 반환합니다. DAW 어댑터가 없으면 트랙은 Main Mix 별칭 1개이고 상세 툴은 UNSUPPORTED를 반환합니다. get_audio(원음 WAV)는 사용자의 1회 승인이 필요하며, 승인 전 호출은 isError:true와 error.code=APPROVAL_PENDING을 반환합니다. 사용자가 앱 승인 창에서 허용한 뒤 30초 안에 같은 인자로 다시 호출하세요. 승인 요청이 만료되거나 거절되면 같은 수신처·세션은 60초 쿨다운에 들어가, 그 동안 get_audio는 새 승인 창 없이 POLICY_DENIED(reason=approval_cooldown, retry_after_seconds 포함)를 반환하므로 retry_after_seconds 뒤에 다시 시도하세요. 오류 코드: NO_SIGNAL, NOT_ENOUGH_AUDIO, STALE_RANGE, POLICY_DENIED, APPROVAL_PENDING, UNSUPPORTED, TOO_LARGE, NOT_FOUND, BAD_REQUEST."
             ]
             return response(id: idAny, result: result)
 
@@ -275,6 +275,20 @@ public final class MCPEngine {
             "annotations": ["readOnlyHint": true]
         ],
         [
+            "name": "analyze_range",
+            "description": "measure_range로 만든 range_id 구간의 믹스 진단(파생 측정·분석, 원음 아님 → 원음 승인 불요)을 반환합니다. levels: 채널별 피크/RMS dBFS·크레스트 팩터 dB·헤드룸 dB·풀스케일 샘플 수(clipped_samples)·DC 오프셋. dynamics: 250 ms 창별 RMS 최소/최대/범위 dB. stereo: L/R 위상 상관계수(−1..1)·모노 합산 손실 dB·L/R 밸런스 dB·사이드/미드 에너지 비 dB. loudness: ITU-R BS.1770-4 integrated LUFS(400 ms 블록·75 % 오버랩·−70/−10 LU 게이팅)와 최대 momentary(400 ms) LUFS. spectrum: 8개 대역 에너지(sub 20–60, bass 60–250, low_mid 250–500, mid 500–2000, high_mid 2000–4000, presence 4000–6000, brilliance 6000–12000, air 12000–20000 Hz)의 energy_dbfs·share_pct, 스펙트럴 센트로이드 Hz, dominant_band. flags: 임계값 조건 목록(clipping_detected, low_headroom, negative_phase_correlation, low_phase_correlation, dc_offset, stereo_imbalance, silent_range). summary 문자열과 method(계산 기준) 포함. 모든 수치는 관측값이고 원인 추정은 하지 않습니다. 같은 수신처·회차 규칙이 적용되며 get_audio처럼 사용자 승인은 필요 없습니다.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "session_id": ["type": "string", "description": "get_session이 반환한 session_id"],
+                    "range_id": ["type": "string", "description": "measure_range가 반환한 range_id"]
+                ],
+                "required": ["session_id", "range_id"],
+                "additionalProperties": false
+            ],
+            "annotations": ["readOnlyHint": true, "idempotentHint": true]
+        ],
+        [
             "name": "stop_and_clear",
             "description": "수집을 중지하고 메모리의 30초 버퍼, 모든 range_id, 대기 중인 승인 요청을 지웁니다(PRD FR-07/SEC-04). 사용자가 명시적으로 요청했을 때만 호출하세요. 이후 다시 쓰려면 사용자가 앱 메뉴에서 '수집 재개'를 눌러야 합니다.",
             "inputSchema": [
@@ -408,6 +422,16 @@ public final class MCPEngine {
             method = "POST"
             path = "/v1/stop"
             body = [String: Any]()
+        case "analyze_range":
+            guard let sessionId = arguments["session_id"] as? String, !sessionId.isEmpty else {
+                return toolError(requestId: requestId, code: ALErrorCode.badRequest.rawValue, message: "session_id(문자열)가 필요합니다.")
+            }
+            guard let rangeId = arguments["range_id"] as? String, !rangeId.isEmpty else {
+                return toolError(requestId: requestId, code: ALErrorCode.badRequest.rawValue, message: "range_id(문자열)가 필요합니다. 먼저 measure_range를 호출하세요.")
+            }
+            method = "POST"
+            path = "/v1/analyze"
+            body = ["session_id": sessionId, "range_id": rangeId]
         default:
             return toolError(requestId: requestId, code: ALErrorCode.unsupported.rawValue, message: "알 수 없는 툴입니다: \(name). tools/list로 사용 가능한 툴을 확인하세요.")
         }

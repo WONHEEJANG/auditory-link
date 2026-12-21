@@ -1,0 +1,220 @@
+import XCTest
+@testable import AuditoryLinkCore
+
+/// v0.6: MixAnalyzer unit tests (levels, dynamics, stereo, BS.1770 loudness, 8-band spectrum, flags).
+final class MixAnalyzerTests: XCTestCase {
+
+    private func sineSamples(frames: Int, frequency: Double, ampL: Float, ampR: Float, sampleRate: Int = 48000) -> ([Float], [Float]) {
+        var l = [Float](repeating: 0, count: frames)
+        var r = [Float](repeating: 0, count: frames)
+        for i in 0..<frames {
+            let t = Double(i) / Double(sampleRate)
+            let v = Float(sin(2.0 * Double.pi * frequency * t))
+            l[i] = v * ampL
+            r[i] = v * ampR
+        }
+        return (l, r)
+    }
+
+    private func doubleValue(_ any: Any?) -> Double? {
+        if let n = any as? NSNumber { return n.doubleValue }
+        if let d = any as? Double { return d }
+        return nil
+    }
+
+    // MARK: - Levels & stereo
+
+    func testInPhaseSineLevelsAndStereo() {
+        let (l, r) = sineSamples(frames: 48000, frequency: 1000, ampL: 0.5, ampR: 0.5)
+        let out = MixAnalyzer.analyze(left: l, right: r, durationMs: 1000)
+
+        let levels = out["levels"] as? [String: Any] ?? [:]
+        let peak = levels["peak_dbfs"] as? [String: Any] ?? [:]
+        XCTAssertEqual(doubleValue(peak["L"]) ?? 99, -6.02, accuracy: 0.05)
+        XCTAssertEqual(doubleValue(peak["R"]) ?? 99, -6.02, accuracy: 0.05)
+        XCTAssertEqual(doubleValue(peak["max"]) ?? 99, -6.02, accuracy: 0.05)
+        let rms = levels["rms_dbfs"] as? [String: Any] ?? [:]
+        XCTAssertEqual(doubleValue(rms["L"]) ?? 99, -9.03, accuracy: 0.05)
+        XCTAssertEqual(doubleValue(rms["overall"]) ?? 99, -9.03, accuracy: 0.05)
+        XCTAssertEqual(doubleValue(levels["crest_factor_db"]) ?? 99, 3.01, accuracy: 0.05)
+        XCTAssertEqual(doubleValue(levels["headroom_db"]) ?? 99, 6.02, accuracy: 0.05)
+        XCTAssertEqual(levels["clipped_samples"] as? Int, 0)
+
+        let stereo = out["stereo"] as? [String: Any] ?? [:]
+        XCTAssertEqual(doubleValue(stereo["phase_correlation"]) ?? 9, 1.0, accuracy: 0.001)
+        XCTAssertEqual(doubleValue(stereo["mono_sum_loss_db"]) ?? 99, 0.0, accuracy: 0.05)
+        XCTAssertEqual(doubleValue(stereo["stereo_balance_db"]) ?? 99, 0.0, accuracy: 0.05)
+        XCTAssertTrue(stereo["side_mid_ratio_db"] is NSNull, "identical L/R has no side energy")
+
+        let loudness = out["loudness"] as? [String: Any] ?? [:]
+        XCTAssertEqual(loudness["standard"] as? String, "ITU-R BS.1770-4")
+        XCTAssertEqual(doubleValue(loudness["integrated_lufs"]) ?? 99, -6.02, accuracy: 0.3)
+        XCTAssertEqual(doubleValue(loudness["momentary_max_lufs"]) ?? 99, -6.02, accuracy: 0.3)
+        XCTAssertGreaterThan(loudness["gating_blocks"] as? Int ?? 0, 0)
+
+        let flags = out["flags"] as? [String] ?? []
+        XCTAssertFalse(flags.contains("clipping_detected"))
+        XCTAssertFalse(flags.contains("low_headroom"))
+        XCTAssertFalse(flags.contains("dc_offset"))
+        XCTAssertFalse(flags.contains("negative_phase_correlation"))
+        XCTAssertFalse(flags.contains("stereo_imbalance"))
+    }
+
+    func testStereoBalanceAndUncorrelatedCentroid() {
+        let (l, r) = sineSamples(frames: 48000, frequency: 1000, ampL: 1.0, ampR: 0.5)
+        let out = MixAnalyzer.analyze(left: l, right: r, durationMs: 1000)
+        let stereo = out["stereo"] as? [String: Any] ?? [:]
+        XCTAssertEqual(doubleValue(stereo["stereo_balance_db"]) ?? 99, 6.02, accuracy: 0.1)
+        XCTAssertEqual(doubleValue(stereo["phase_correlation"]) ?? 9, 1.0, accuracy: 0.001)
+        // mono = 0.75·sine ⇒ power 0.28125 vs stereo power 0.3125 ⇒ -0.46 dB
+        XCTAssertEqual(doubleValue(stereo["mono_sum_loss_db"]) ?? 99, -0.46, accuracy: 0.05)
+        // side = 0.25·sine, mid = 0.75·sine ⇒ 20log10(1/3) = -9.54 dB
+        XCTAssertEqual(doubleValue(stereo["side_mid_ratio_db"]) ?? 99, -9.54, accuracy: 0.1)
+
+        let levels = out["levels"] as? [String: Any] ?? [:]
+        XCTAssertEqual(doubleValue(levels["headroom_db"]) ?? 99, 0.0, accuracy: 0.05)
+        XCTAssertGreaterThan(levels["clipped_samples"] as? Int ?? 0, 0, "full-scale sine samples hit |x| >= 1.0")
+        let flags = out["flags"] as? [String] ?? []
+        XCTAssertTrue(flags.contains("clipping_detected"), "\(flags)")
+        XCTAssertTrue(flags.contains("low_headroom"), "\(flags)")
+        XCTAssertTrue(flags.contains("stereo_imbalance"), "\(flags)")
+    }
+
+    func testOutOfPhaseStereoIsFlaggedAndMonoSumNull() {
+        let (l, r) = sineSamples(frames: 24000, frequency: 1000, ampL: 0.5, ampR: -0.5)
+        let out = MixAnalyzer.analyze(left: l, right: r, durationMs: 500)
+        let stereo = out["stereo"] as? [String: Any] ?? [:]
+        XCTAssertEqual(doubleValue(stereo["phase_correlation"]) ?? 9, -1.0, accuracy: 0.001)
+        XCTAssertTrue(stereo["mono_sum_loss_db"] is NSNull, "L+R cancels to zero power")
+        XCTAssertTrue(stereo["side_mid_ratio_db"] is NSNull, "mid is zero")
+        let flags = out["flags"] as? [String] ?? []
+        XCTAssertTrue(flags.contains("negative_phase_correlation"), "\(flags)")
+    }
+
+    // MARK: - Dynamics
+
+    func testDynamicsRangeReflectsWindowLevelChange() {
+        // 0.5 s at -6.02 dBFS peak, then 0.5 s at -20 dBFS peak (ratio 1/5 ⇒ 13.98 dB).
+        let a = sineSamples(frames: 24000, frequency: 1000, ampL: 0.5, ampR: 0.5)
+        let b = sineSamples(frames: 24000, frequency: 1000, ampL: 0.1, ampR: 0.1)
+        let out = MixAnalyzer.analyze(left: a.0 + b.0, right: a.1 + b.1, durationMs: 1000)
+        let dynamics = out["dynamics"] as? [String: Any] ?? [:]
+        XCTAssertEqual(dynamics["window_count"] as? Int, 4)
+        XCTAssertEqual(dynamics["silent_windows"] as? Int, 0)
+        XCTAssertEqual(doubleValue(dynamics["rms_dbfs_max"]) ?? 99, -9.03, accuracy: 0.1)
+        XCTAssertEqual(doubleValue(dynamics["rms_dbfs_min"]) ?? 99, -23.01, accuracy: 0.1)
+        XCTAssertEqual(doubleValue(dynamics["rms_range_db"]) ?? 99, 13.98, accuracy: 0.2)
+    }
+
+    // MARK: - Loudness (BS.1770-4)
+
+    func testLoudnessReferenceDualMonoFullScaleIsZeroLufs() {
+        let (l, r) = sineSamples(frames: 96000, frequency: 997, ampL: 1.0, ampR: 1.0)
+        let out = MixAnalyzer.analyze(left: l, right: r, durationMs: 2000)
+        let loudness = out["loudness"] as? [String: Any] ?? [:]
+        // BS.1770-4 anchor: 0 dBFS 997 Hz sine on one channel = -3.01 LKFS; dual mono adds +3.01 ⇒ 0.0
+        XCTAssertEqual(doubleValue(loudness["integrated_lufs"]) ?? 99, 0.0, accuracy: 0.3)
+        XCTAssertEqual(doubleValue(loudness["momentary_max_lufs"]) ?? 99, 0.0, accuracy: 0.3)
+    }
+
+    func testLoudnessSingleChannelAndQuietLevels() {
+        let (l1, r1) = sineSamples(frames: 96000, frequency: 997, ampL: 1.0, ampR: 0.0)
+        let single = MixAnalyzer.analyze(left: l1, right: r1, durationMs: 2000)
+        let loud1 = single["loudness"] as? [String: Any] ?? [:]
+        XCTAssertEqual(doubleValue(loud1["integrated_lufs"]) ?? 99, -3.01, accuracy: 0.3)
+
+        let (l2, r2) = sineSamples(frames: 96000, frequency: 997, ampL: 0.1, ampR: 0.1)
+        let quiet = MixAnalyzer.analyze(left: l2, right: r2, durationMs: 2000)
+        let loud2 = quiet["loudness"] as? [String: Any] ?? [:]
+        XCTAssertEqual(doubleValue(loud2["integrated_lufs"]) ?? 99, -20.0, accuracy: 0.3)
+    }
+
+    func testLoudnessGatingDropsQuietTail() {
+        // 1.5 s loud (dual mono 997 Hz full scale ≈ 0 LUFS) then 1.5 s very quiet (-50 dBFS).
+        // BS.1770-4: relative gate (-10 LU) drops the quiet-only blocks, while the three
+        // 400 ms blocks crossing the boundary stay above the gate (overlap)
+        // → integrated = -0.691 + 10log10(1.1725 × 0.9) ≈ -0.46 LUFS, not the ungated -3.7.
+        let loud = sineSamples(frames: 72000, frequency: 997, ampL: 1.0, ampR: 1.0)
+        let quiet = sineSamples(frames: 72000, frequency: 997, ampL: 0.00316, ampR: 0.00316)
+        let out = MixAnalyzer.analyze(left: loud.0 + quiet.0, right: loud.1 + quiet.1, durationMs: 3000)
+        let loudness = out["loudness"] as? [String: Any] ?? [:]
+        XCTAssertEqual(doubleValue(loudness["integrated_lufs"]) ?? 99, -0.46, accuracy: 0.2)
+        XCTAssertEqual(doubleValue(loudness["momentary_max_lufs"]) ?? 99, 0.0, accuracy: 0.3)
+        XCTAssertEqual(loudness["gating_blocks"] as? Int, 27)
+        XCTAssertEqual(loudness["used_blocks"] as? Int, 15, "quiet-only blocks are gated out")
+        XCTAssertLessThan(loudness["used_blocks"] as? Int ?? 99, loudness["gating_blocks"] as? Int ?? 0)
+    }
+
+    func testShortRangeGivesNullLoudnessWithWarning() {
+        let (l, r) = sineSamples(frames: 12000, frequency: 1000, ampL: 0.5, ampR: 0.5)
+        let out = MixAnalyzer.analyze(left: l, right: r, durationMs: 250)
+        let loudness = out["loudness"] as? [String: Any] ?? [:]
+        XCTAssertTrue(loudness["integrated_lufs"] is NSNull, "250 ms < 400 ms gating block")
+        let warnings = out["warnings"] as? [String] ?? []
+        XCTAssertTrue(warnings.contains("range_shorter_than_400ms_loudness_null"), "\(warnings)")
+        // Levels still present for short ranges.
+        let levels = out["levels"] as? [String: Any] ?? [:]
+        XCTAssertEqual(doubleValue(levels["headroom_db"]) ?? 99, 6.02, accuracy: 0.05)
+    }
+
+    // MARK: - Spectrum
+
+    func testSpectrumDominantBandsAndCentroid() {
+        let cases: [(Double, String, Double)] = [
+            (100.0, "bass", 100.0),
+            (1000.0, "mid", 1000.0),
+            (8000.0, "brilliance", 8000.0),
+            (40.0, "sub", 40.0)
+        ]
+        for (freq, bandId, centroid) in cases {
+            let (l, r) = sineSamples(frames: 48000, frequency: freq, ampL: 0.5, ampR: 0.5)
+            let out = MixAnalyzer.analyze(left: l, right: r, durationMs: 1000)
+            let spectrum = out["spectrum"] as? [String: Any] ?? [:]
+            XCTAssertEqual(spectrum["dominant_band"] as? String, bandId, "freq \(freq)")
+            XCTAssertEqual(doubleValue(spectrum["centroid_hz"]) ?? 0, centroid, accuracy: max(50.0, centroid * 0.05), "freq \(freq)")
+            let bands = spectrum["bands"] as? [[String: Any]] ?? []
+            XCTAssertEqual(bands.count, 8)
+            let band = bands.first { ($0["id"] as? String) == bandId } ?? [:]
+            XCTAssertGreaterThan(doubleValue(band["share_pct"]) ?? 0, 90.0, "freq \(freq) share")
+            XCTAssertNotNil(doubleValue(band["energy_dbfs"]))
+        }
+    }
+
+    // MARK: - Clipping / DC / silence
+
+    func testClippingDcOffsetAndSilenceFlags() {
+        // Constant full-scale DC on L, tiny DC on R, 0.5 s.
+        let n = 24000
+        let l = [Float](repeating: 1.0, count: n)
+        let r = [Float](repeating: 0.005, count: n)
+        let out = MixAnalyzer.analyze(left: l, right: r, durationMs: 500)
+        let levels = out["levels"] as? [String: Any] ?? [:]
+        XCTAssertEqual(levels["clipped_samples"] as? Int, n)
+        let dc = levels["dc_offset"] as? [String: Any] ?? [:]
+        XCTAssertEqual(doubleValue(dc["L"]) ?? 0, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(doubleValue(dc["R"]) ?? 0, 0.005, accuracy: 0.0001)
+        let flags = out["flags"] as? [String] ?? []
+        XCTAssertTrue(flags.contains("clipping_detected"), "\(flags)")
+        XCTAssertTrue(flags.contains("low_headroom"), "\(flags)")
+        XCTAssertTrue(flags.contains("dc_offset"), "\(flags)")
+
+        // Digital silence.
+        let zeros = [Float](repeating: 0, count: 48000)
+        let silent = MixAnalyzer.analyze(left: zeros, right: zeros, durationMs: 1000)
+        let sLevels = silent["levels"] as? [String: Any] ?? [:]
+        let sPeak = sLevels["peak_dbfs"] as? [String: Any] ?? [:]
+        XCTAssertTrue(sPeak["max"] is NSNull)
+        XCTAssertTrue(sLevels["crest_factor_db"] is NSNull)
+        XCTAssertEqual(sLevels["clipped_samples"] as? Int, 0)
+        let sFlags = silent["flags"] as? [String] ?? []
+        XCTAssertTrue(sFlags.contains("silent_range"), "\(sFlags)")
+        let sSpectrum = silent["spectrum"] as? [String: Any] ?? [:]
+        XCTAssertTrue(sSpectrum["dominant_band"] is NSNull)
+        XCTAssertTrue(sSpectrum["centroid_hz"] is NSNull)
+        let sDyn = silent["dynamics"] as? [String: Any] ?? [:]
+        XCTAssertEqual(sDyn["silent_windows"] as? Int, 4)
+        XCTAssertTrue(sDyn["rms_dbfs_min"] is NSNull)
+        let sLoud = silent["loudness"] as? [String: Any] ?? [:]
+        XCTAssertTrue(sLoud["integrated_lufs"] is NSNull)
+    }
+}

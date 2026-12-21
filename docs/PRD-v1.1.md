@@ -239,3 +239,32 @@ v0.4 계약(툴 8개 이름/스키마, 오류 코드, 원음 승인·60초 쿨�
 
 ### 12.5 검증 요약
 - XCTest v0.5 신규: REAPER 템포 맵 5 + `DAWTempoMap`/세션 JSON 3, Ableton 6(v0.5 픽스처 확장), Logic 미디어/SMF 7 + SMF 단위 4(with), RecipientRegistry 3 — 전체 테스트 수와 CI 결과는 `docs/VERIFICATION.md` §6.
+
+## 13. v0.6 구현 변경점 (2026-12-21 · 6차 사이클 — 유저 중심 개선)
+
+v0.5 계약(툴 8개·오류 코드·원음 승인·쿨다운·수신처 fail-closed·0600)과 DAW 어댑터는 그대로 두고, **AI 에이전트가 DAW 소리를 실무적으로 진단할 수 있게** 믹스 진단 툴 `analyze_range`를 추가했다. 프로토콜 `0.6`, MCP `0.6.0`, 앱 `0.6.0`.
+
+### 13.1 배경 — 왜 이 툴인가
+- 유저(1인 엔지니어·프로듀서·Claude/Codex/Muse 사용자)가 AI에게 실제로 묻는 것은 "피크가 몇 dBFS인가"보다 **"클리핑·헤드룸은 괜찮은가, 모노로 합쳤을 때 위상이 무너지지 않는가, 어느 대역이 지배적인가(저역 뭉침/치찰음), 라우드니스는 몇 LUFS인가, 다이내믹이 무너지지 않았는가"**다.
+- 기존 `measure_range`는 250 ms 창별 peak/RMS dBFS만 제공하고, `get_spectrogram`은 시각화(모노 합산)만 제공했다. `analyze_range`는 같은 `range_id` 오디오에서 **관측된 수치만** 계산해 반환한다(원인 추정·추측 없음, `AGENTS.md` 유지).
+- 원음이 아니므로 `get_spectrogram`과 같은 파생 측정 범위다: 같은 수신처·회차 규칙, **원음 승인 불요**, `measure_only` 정책에서도 허용. 감사 로그는 `tool:"analyze_range"`, `result`, `duration_ms` 메타만 기록한다.
+
+### 13.2 MCP 툴 9개 — `analyze_range`
+- 입력: `session_id`, `range_id` (둘 다 필수). HTTP `POST /v1/analyze`.
+- 성공 응답 공통: `version:"0.6"`, `request_id`, `session_id`, `range_id`, `pass_id`, `snapshot_id`, `duration_ms`, `sample_rate_hz`, `channels`, `requires_approval:false`, `note`, `summary`(한 줄 요약 문자열), `method`(계산 기준).
+- `levels`: `peak_dbfs{L,R,max}`·`rms_dbfs{L,R,overall}`·`crest_factor_db`·`headroom_db`·`clipped_samples`(｜x｜ ≥ 1.0, 0 dBFS 표본 수)·`dc_offset{L,R}`. `overall` RMS·crest는 두 채널 파워 평균 기준.
+- `dynamics`: 250 ms 창별 `window_count`·`silent_windows`·`rms_dbfs_min/max`·`rms_range_db`.
+- `stereo`: `phase_correlation`(−1..1 피어슨 상관)·`mono_sum_loss_db`(모노 합 (L+R)/2 파워 vs 스테레오 파워, dB)·`stereo_balance_db`(L−R RMS dB)·`side_mid_ratio_db`(사이드 (L−R)/2 vs 미드 (L+R)/2 에너지 비 dB).
+- `loudness`: **ITU-R BS.1770-4** — 48 kHz K-weighting 2단 바이쿼드(고역 셸프 + RLB 고역 통과), 400 ms 블록 75 % 오버랩(100 ms 스텝), 절대 게이트 −70 LUFS → 상대 게이트 −10 LU. `integrated_lufs`·`momentary_max_lufs`·`block_ms:400`·`overlap_pct:75`·`gating_blocks`·`used_blocks`. 400 ms 미만 구간은 `integrated_lufs:null` + `warnings:["range_shorter_than_400ms_loudness_null"]`.
+- `spectrum`: Hann 2048점 FFT(hop 1024, 최대 512프레임 균등 샘플, 모노 합산 0.5L+0.5R) → 8밴드 `bands[{id, hz_low, hz_high, energy_dbfs, share_pct}]` (sub 20–60, bass 60–250, low_mid 250–500, mid 500–2000, high_mid 2000–4000, presence 4000–6000, brilliance 6000–12000, air 12000–20000 Hz) + `centroid_hz` + `dominant_band` + `band_edges_hz`.
+- `flags`(결정론적 임계값 조건): `silent_range`, `clipping_detected`(clipped_samples>0), `low_headroom`(headroom<1 dB), `negative_phase_correlation`(상관<0), `low_phase_correlation`(0≤상관<0.2), `dc_offset`(｜mean｜>0.001), `stereo_imbalance`(｜밸런스｜>3 dB).
+- `get_capabilities.analysis`: `{supported, tool:"analyze_range", requires_approval:false, requires_range:true, metrics[], loudness_standard:"ITU-R BS.1770-4", fft_size:2048, bands[]}` 추가.
+- 오류: 같은 `validateRange` 규칙 — 없는/만료/다른 수신처/회차 변경 → 410 `STALE_RANGE`, 인자 누락 → 400 `BAD_REQUEST`. `measure_range`가 만든 `range_id`를 그대로 사용한다.
+
+### 13.3 검증 기준 (테스트로 고정한 기준값)
+- 1 kHz 사인 L=R=0.5(1 s): peak −6.02 dBFS, RMS −9.03, crest 3.01, headroom 6.02, 상관 1.0, 모노 손실 0, LUFS −6.02.
+- 1 kHz 사인 L=1.0·R=0.5: overall RMS −5.05, crest 5.05, 밸런스 +6.02 dB, 모노 손실 −0.46 dB, 사이드/미드 −9.54 dB, LUFS −2.04.
+- 역상 L/R: 상관 −1.0, 모노 손실 null, `negative_phase_correlation`.
+- BS.1770-4 기준점: 997 Hz 0 dBFS 단일 채널 → −3.01 LUFS, 듀얼 모노 → 0.0 LUFS, −20 dB(진폭 0.1) 듀얼 모노 → −20.0 LUFS.
+- 밴드/센트로이드: 40 Hz→sub, 100 Hz→bass, 1 kHz→mid, 8 kHz→brilliance(점유율 >90 %).
+- 무음 → `silent_range`, 모든 수치 null·`clipped_samples:0`; 풀스케일 상수 DC → `clipping_detected`·`low_headroom`·`dc_offset`.
