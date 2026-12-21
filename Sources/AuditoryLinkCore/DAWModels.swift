@@ -1184,7 +1184,7 @@ public enum DAWDataCapabilities {
     public static let abletonLive: [String] = ableton + ["live_transport"]
 
     public static let logic: [String] = [
-        "session_globals", "tempo", "time_signature", "sample_rate", "tracks", "media", "bundled_midi"
+        "session_globals", "tempo", "tempo_map", "time_signature", "sample_rate", "markers", "tracks", "media", "bundled_midi"
     ]
 
     public static let proTools: [String] = [

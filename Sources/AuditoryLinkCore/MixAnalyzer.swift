@@ -25,6 +25,16 @@ public enum MixAnalyzer {
     public static let lowPhaseCorrelationThreshold = 0.2
     public static let stereoImbalanceThresholdDb = 3.0
 
+    // v0.8: deterministic comparison thresholds (delta = B − A)
+    public static let loudnessMismatchThresholdLu = 1.5
+    public static let bandShareShiftPp = 5.0
+    public static let airShareShiftPp = 1.0
+    public static let headroomLossDb = -3.0
+    public static let crestReductionDb = -2.0
+    public static let phaseCorrelationDropThreshold = -0.15
+    public static let monoLossWorsenDb = -1.0
+    public static let stereoBalanceShiftDb = 3.0
+
     /// Frequency bands [hzLow, hzHigh) used for the spectral balance summary.
     public static let bands: [(id: String, hzLow: Double, hzHigh: Double)] = [
         ("sub", 20.0, 60.0),
@@ -157,6 +167,33 @@ public enum MixAnalyzer {
         // --- Spectrum (8-band balance + centroid) ------------------------------------
         let spec = computeSpectrum(left: left, right: right, n: n, sampleRate: sampleRate)
 
+        // --- v0.8 tone balance: macro-band share sums + spectral tilt ----------------
+        var shareByBand: [String: Double] = [:]
+        if spec.bandSharePctExact.count == bands.count {
+            for (i, band) in bands.enumerated() { shareByBand[band.id] = spec.bandSharePctExact[i] }
+        } else {
+            for b in spec.bands {
+                if let id = b["id"] as? String, let s = b["share_pct"] as? Double { shareByBand[id] = s }
+            }
+        }
+        func macroShare(_ ids: [String]) -> Double? {
+            var total: Double = 0
+            for id in ids {
+                guard let s = shareByBand[id] else { return nil }
+                total += s
+            }
+            return total
+        }
+        let lowShare = macroShare(["sub", "bass"])
+        let lowMidShare = macroShare(["low_mid"])
+        let midShare = macroShare(["mid"])
+        let highShare = macroShare(["high_mid", "presence"])
+        let airShare = macroShare(["brilliance", "air"])
+        let tiltDb: Double? = {
+            guard let low = lowShare, let high = highShare, let air = airShare, low > 0, (high + air) > 0 else { return nil }
+            return 10.0 * log10((high + air) / low)
+        }()
+
         // --- Flags (deterministic observed conditions) ------------------------------
         var flags: [String] = []
         var warnings: [String] = []
@@ -193,13 +230,15 @@ public enum MixAnalyzer {
             ] as [String: Any]
         ]
 
+        let loudnessRangeHint: Double? = (loud.integrated != nil && loud.momentaryMax != nil) ? (loud.momentaryMax! - loud.integrated!) : nil
         let dynamics: [String: Any] = [
             "window_ms": ALWindowMs,
             "window_count": windowCount,
             "silent_windows": silentWindows,
             "rms_dbfs_min": optAny(windowRmsMinDb.map { alRound($0, 2) }),
             "rms_dbfs_max": optAny(windowRmsMaxDb.map { alRound($0, 2) }),
-            "rms_range_db": optAny(windowRmsRangeDb.map { alRound($0, 2) })
+            "rms_range_db": optAny(windowRmsRangeDb.map { alRound($0, 2) }),
+            "loudness_range_hint_lu": optAny(loudnessRangeHint.map { alRound($0, 2) })
         ]
 
         let stereo: [String: Any] = [
@@ -233,7 +272,29 @@ public enum MixAnalyzer {
         ]
         spectrum["band_edges_hz"] = bands.map { ["id": $0.id, "hz_low": $0.hzLow, "hz_high": $0.hzHigh] as [String: Any] }
 
-        let summary = "peak \(fmt(peakMaxDb, suffix: " dBFS")) · RMS \(fmt(overallRmsDb, suffix: " dBFS")) · crest \(fmt(crestDb, suffix: " dB")) · headroom \(fmt(headroomDb, suffix: " dB")) · LUFS \(fmt(loud.integrated)) · correlation \(fmt(correlation)) · mono loss \(fmt(monoLossDb, suffix: " dB")) · centroid \(fmt(spec.centroidHz, 0, suffix: " Hz")) · dominant band \(spec.dominantBand ?? "n/a")"
+        // v0.8: tone balance summary (macro-band shares and spectral tilt).
+        var toneBalance: [String: Any] = [
+            "low_share_pct": optAny(lowShare.map { alRound($0, 2) }),
+            "low_mid_share_pct": optAny(lowMidShare.map { alRound($0, 2) }),
+            "mid_share_pct": optAny(midShare.map { alRound($0, 2) }),
+            "high_share_pct": optAny(highShare.map { alRound($0, 2) }),
+            "air_share_pct": optAny(airShare.map { alRound($0, 2) }),
+            "tilt_db": optAny(tiltDb.map { alRound($0, 2) })
+        ]
+        toneBalance["definitions"] = [
+            "low_share_pct": "sub + bass (20-250 Hz)",
+            "low_mid_share_pct": "low_mid (250-500 Hz)",
+            "mid_share_pct": "mid (500-2000 Hz)",
+            "high_share_pct": "high_mid + presence (2000-6000 Hz)",
+            "air_share_pct": "brilliance + air (6000-20000 Hz)",
+            "tilt_db": "10*log10((high+air share)/(low share)) — 양수 = 고역 쪽 기울기"
+        ] as [String: Any]
+
+        var toneText = "n/a"
+        if let low = lowShare, let lowMid = lowMidShare, let mid = midShare, let high = highShare, let air = airShare {
+            toneText = "\(fmt(low, 1))/\(fmt(lowMid + mid, 1))/\(fmt(high + air, 1)) % (low/mid/high) · tilt \(fmt(tiltDb, 1)) dB"
+        }
+        let summary = "peak \(fmt(peakMaxDb, suffix: " dBFS")) · RMS \(fmt(overallRmsDb, suffix: " dBFS")) · crest \(fmt(crestDb, suffix: " dB")) · headroom \(fmt(headroomDb, suffix: " dB")) · LUFS \(fmt(loud.integrated)) · correlation \(fmt(correlation)) · mono loss \(fmt(monoLossDb, suffix: " dB")) · centroid \(fmt(spec.centroidHz, 0, suffix: " Hz")) · dominant band \(spec.dominantBand ?? "n/a") · tone \(toneText)"
 
         let obj: [String: Any] = [
             "duration_ms": durationMs,
@@ -247,6 +308,7 @@ public enum MixAnalyzer {
             "stereo": stereo,
             "loudness": loudness,
             "spectrum": spectrum,
+            "tone_balance": toneBalance,
             "flags": flags,
             "warnings": warnings,
             "method": [
@@ -257,7 +319,9 @@ public enum MixAnalyzer {
                 "low_phase_correlation_threshold": lowPhaseCorrelationThreshold,
                 "stereo_imbalance_threshold_db": stereoImbalanceThresholdDb,
                 "loudness": "ITU-R BS.1770-4 K-weighting biquads (48 kHz), 400 ms blocks 75 % overlap, absolute gate -70 LUFS, relative gate -10 LU",
-                "spectrum": "Hann-windowed 2048-point FFT (hop 1024), mono mix 0.5L+0.5R, per-band mean-square integrated over analyzed frames"
+                "spectrum": "Hann-windowed 2048-point FFT (hop 1024), mono mix 0.5L+0.5R, per-band mean-square integrated over analyzed frames",
+                "tone_balance": "macro-band share sums of the 8-band share_pct (low=sub+bass, low_mid=low_mid, mid=mid, high=high_mid+presence, air=brilliance+air); tilt_db = 10*log10((high+air share)/(low share))",
+                "loudness_range_hint_lu": "momentary_max_lufs - integrated_lufs (짧은 구간 다이나믹 힌트; EBU LRA 대체가 아님)"
             ] as [String: Any]
         ]
         return obj
@@ -367,6 +431,8 @@ public enum MixAnalyzer {
         public let centroidHz: Double?
         public let dominantBand: String?
         public let framesAnalyzed: Int
+        /// v0.8: unrounded per-band share percentages (same order as `bands`) for internal tone math.
+        public let bandSharePctExact: [Double]
     }
 
     public static func computeSpectrum(left: [Float], right: [Float], n: Int, sampleRate: Int = ALSampleRate) -> SpectrumResult {
@@ -446,11 +512,14 @@ public enum MixAnalyzer {
         let centroidHz: Double? = centroidDen > 0 ? centroidNum / centroidDen : nil
 
         var bandObjects: [[String: Any]] = []
+        var shareExact: [Double] = []
         var dominantId: String? = nil
         var dominantValue = 0.0
         for (i, band) in bands.enumerated() {
             let ms = bandMS[i]
-            let share: Any = totalMS > 0 ? alRound(100.0 * ms / totalMS, 2) : NSNull()
+            let exact = totalMS > 0 ? 100.0 * ms / totalMS : 0.0
+            shareExact.append(exact)
+            let share: Any = totalMS > 0 ? alRound(exact, 2) : NSNull()
             let energyDb: Any = dbPowerOrNull(ms)
             bandObjects.append([
                 "id": band.id,
@@ -465,7 +534,7 @@ public enum MixAnalyzer {
             }
         }
         let dominant: String? = dominantValue > 0 ? dominantId : nil
-        return SpectrumResult(bands: bandObjects, centroidHz: centroidHz, dominantBand: dominant, framesAnalyzed: frames)
+        return SpectrumResult(bands: bandObjects, centroidHz: centroidHz, dominantBand: dominant, framesAnalyzed: frames, bandSharePctExact: shareExact)
     }
 
     // MARK: - v0.7: range comparison (A = reference, B = candidate; delta = B - A)
@@ -536,6 +605,8 @@ public enum MixAnalyzer {
         let bandsA = spA["bands"] as? [[String: Any]] ?? []
         let bandsB = spB["bands"] as? [[String: Any]] ?? []
         var bands: [[String: Any]] = []
+        var shareA: [String: Double] = [:]
+        var shareB: [String: Double] = [:]
         let bandCount = max(bandsA.count, bandsB.count)
         if bandCount > 0 {
             for i in 0..<bandCount {
@@ -546,6 +617,8 @@ public enum MixAnalyzer {
                 row["energy_dbfs"] = comparisonPair(nestedNumber(ba, ["energy_dbfs"]), nestedNumber(bb, ["energy_dbfs"]))
                 row["share_pct"] = comparisonPair(nestedNumber(ba, ["share_pct"]), nestedNumber(bb, ["share_pct"]))
                 bands.append(row)
+                if let va = nestedNumber(ba, ["share_pct"]) { shareA[id] = va }
+                if let vb = nestedNumber(bb, ["share_pct"]) { shareB[id] = vb }
             }
         }
         let domA = spA["dominant_band"] as? String
@@ -569,7 +642,123 @@ public enum MixAnalyzer {
             warnings.append(w)
         }
 
-        let summary = "A→B: LUFS \(comparisonDeltaText(lufs)) LU · momentary max \(comparisonDeltaText(momentary)) LUFS · peak \(comparisonDeltaText(peak)) dBFS · RMS \(comparisonDeltaText(rms)) dBFS · crest \(comparisonDeltaText(crest)) dB · correlation \(comparisonDeltaText(correlation, digits: 3)) · centroid \(comparisonDeltaText(centroid, digits: 1)) Hz · flags +\(addedFlags.count)/−\(removedFlags.count)"
+        // --- v0.8: macro tone balance + deterministic comparison flags (delta = B − A) ---
+        func shareSum(_ map: [String: Double], _ ids: [String]) -> Double? {
+            var total: Double = 0
+            for id in ids {
+                guard let v = map[id] else { return nil }
+                total += v
+            }
+            return total
+        }
+        func pairNumber(_ pair: [String: Any], _ key: String) -> Double? {
+            if let n = pair[key] as? NSNumber { return n.doubleValue }
+            if let d = pair[key] as? Double { return d }
+            return nil
+        }
+        func fmtSigned(_ d: Double, _ digits: Int = 1) -> String {
+            return String(format: "%+.\(digits)f", d)
+        }
+        let lowPair = comparisonPair(shareSum(shareA, ["sub", "bass"]), shareSum(shareB, ["sub", "bass"]))
+        let lowMidPair = comparisonPair(shareSum(shareA, ["low_mid"]), shareSum(shareB, ["low_mid"]))
+        let midPair = comparisonPair(shareSum(shareA, ["mid"]), shareSum(shareB, ["mid"]))
+        let highPair = comparisonPair(shareSum(shareA, ["high_mid", "presence"]), shareSum(shareB, ["high_mid", "presence"]))
+        let airPair = comparisonPair(shareSum(shareA, ["brilliance", "air"]), shareSum(shareB, ["brilliance", "air"]))
+        let toneBalance: [String: Any] = [
+            "low_share_pct": lowPair,
+            "low_mid_share_pct": lowMidPair,
+            "mid_share_pct": midPair,
+            "high_share_pct": highPair,
+            "air_share_pct": airPair
+        ]
+
+        let lufsDelta = pairNumber(lufs, "delta")
+        let loudnessMismatch = lufsDelta.map { abs($0) >= loudnessMismatchThresholdLu } ?? false
+        var comparisonFlags: [String] = []
+        var flagNotes: [String: String] = [:]
+        if loudnessMismatch, let d = lufsDelta {
+            comparisonFlags.append("loudness_mismatch")
+            flagNotes["loudness_mismatch"] = "B의 통합 라우드니스가 A보다 \(fmtSigned(d, 2)) LU 차이입니다(|ΔLUFS| ≥ \(loudnessMismatchThresholdLu) LU). 밴드 energy/share·tone delta에는 이 음량 차이가 포함되므로, 톤 비교는 음량을 보정(ΔLUFS \(fmtSigned(d, 2)) LU 기준)해 해석하세요."
+        }
+        if let d = pairNumber(lowPair, "delta") {
+            if d >= bandShareShiftPp {
+                comparisonFlags.append("low_end_buildup")
+                flagNotes["low_end_buildup"] = "저역(sub+bass, 20–250 Hz) share가 \(fmtSigned(d)) pp 증가했습니다."
+            } else if d <= -bandShareShiftPp {
+                comparisonFlags.append("low_end_reduction")
+                flagNotes["low_end_reduction"] = "저역(sub+bass, 20–250 Hz) share가 \(fmtSigned(d)) pp 감소했습니다."
+            }
+        }
+        if let d = pairNumber(lowMidPair, "delta") {
+            if d >= bandShareShiftPp {
+                comparisonFlags.append("mud_buildup")
+                flagNotes["mud_buildup"] = "중저역(low_mid, 250–500 Hz) share가 \(fmtSigned(d)) pp 증가했습니다."
+            } else if d <= -bandShareShiftPp {
+                comparisonFlags.append("mud_reduction")
+                flagNotes["mud_reduction"] = "중저역(low_mid, 250–500 Hz) share가 \(fmtSigned(d)) pp 감소했습니다."
+            }
+        }
+        if let d = pairNumber(highPair, "delta") {
+            if d >= bandShareShiftPp {
+                comparisonFlags.append("harshness_shift")
+                flagNotes["harshness_shift"] = "고중역(high_mid+presence, 2–6 kHz) share가 \(fmtSigned(d)) pp 증가했습니다."
+            } else if d <= -bandShareShiftPp {
+                comparisonFlags.append("harshness_reduction")
+                flagNotes["harshness_reduction"] = "고중역(high_mid+presence, 2–6 kHz) share가 \(fmtSigned(d)) pp 감소했습니다."
+            }
+        }
+        if let d = pairNumber(airPair, "delta") {
+            if d >= airShareShiftPp {
+                comparisonFlags.append("air_gain")
+                flagNotes["air_gain"] = "에어역(brilliance+air, 6–20 kHz) share가 \(fmtSigned(d)) pp 증가했습니다."
+            } else if d <= -airShareShiftPp {
+                comparisonFlags.append("air_loss")
+                flagNotes["air_loss"] = "에어역(brilliance+air, 6–20 kHz) share가 \(fmtSigned(d)) pp 감소했습니다."
+            }
+        }
+        if let d = pairNumber(headroom, "delta"), d <= headroomLossDb {
+            comparisonFlags.append("headroom_loss")
+            flagNotes["headroom_loss"] = "헤드룸이 \(fmtSigned(d)) dB 감소했습니다(임계 ≤ \(headroomLossDb) dB)."
+        }
+        if let d = pairNumber(clipped, "delta"), d > 0 {
+            comparisonFlags.append("clipping_increase")
+            flagNotes["clipping_increase"] = "클리핑 샘플 수가 \(Int(d))개 증가했습니다."
+        }
+        if let d = pairNumber(crest, "delta"), d <= crestReductionDb {
+            comparisonFlags.append("crest_reduction")
+            flagNotes["crest_reduction"] = "크레스트 팩터가 \(fmtSigned(d)) dB 감소했습니다(임계 ≤ \(crestReductionDb) dB)."
+        }
+        let corrDelta = pairNumber(correlation, "delta")
+        let monoLossDelta = pairNumber(monoLoss, "delta")
+        let monoRegressed = (corrDelta.map { $0 <= phaseCorrelationDropThreshold } ?? false) || (monoLossDelta.map { $0 <= monoLossWorsenDb } ?? false)
+        if monoRegressed {
+            comparisonFlags.append("mono_regression")
+            var parts: [String] = []
+            if let d = corrDelta { parts.append("위상 상관도 \(fmtSigned(d, 3))") }
+            if let d = monoLossDelta { parts.append("모노 합 손실 \(fmtSigned(d)) dB") }
+            flagNotes["mono_regression"] = "모노 호환성이 나빠졌습니다(\(parts.joined(separator: ", ")))."
+        }
+        if let d = pairNumber(balance, "delta"), abs(d) >= stereoBalanceShiftDb {
+            comparisonFlags.append("stereo_balance_shift")
+            flagNotes["stereo_balance_shift"] = "스테레오 밸런스가 \(fmtSigned(d)) dB 치우쳤습니다(임계 |Δ| ≥ \(stereoBalanceShiftDb) dB)."
+        }
+        let loudnessGuard: [String: Any] = [
+            "delta_lufs": comparisonValue(lufsDelta, 2),
+            "threshold_lu": loudnessMismatchThresholdLu,
+            "mismatch": loudnessMismatch,
+            "note": loudnessMismatch
+                ? "|ΔLUFS| ≥ \(loudnessMismatchThresholdLu) LU — 두 구간 음량 차이가 큽니다. 대역 energy_dbfs·share_pct·tone_balance delta는 음량 차이를 포함하므로 음량 보정(±ΔLUFS) 관점에서 해석하세요."
+                : "|ΔLUFS| < \(loudnessMismatchThresholdLu) LU — 두 구간 음량 차이는 비교적 작습니다(대역 delta 해석 시 참고)."
+        ]
+
+        var summary = "A→B: LUFS \(comparisonDeltaText(lufs)) LU · momentary max \(comparisonDeltaText(momentary)) LUFS · peak \(comparisonDeltaText(peak)) dBFS · RMS \(comparisonDeltaText(rms)) dBFS · crest \(comparisonDeltaText(crest)) dB · correlation \(comparisonDeltaText(correlation, digits: 3)) · centroid \(comparisonDeltaText(centroid, digits: 1)) Hz · flags +\(addedFlags.count)/−\(removedFlags.count)"
+        if let lowB = pairNumber(lowPair, "b"), let lowMidB = pairNumber(lowMidPair, "b"), let midB = pairNumber(midPair, "b"), let highB = pairNumber(highPair, "b"), let airB = pairNumber(airPair, "b") {
+            summary += " · tone B low/mid/high \(fmt(lowB, 1))/\(fmt(lowMidB + midB, 1))/\(fmt(highB + airB, 1)) %"
+        }
+        if loudnessMismatch, let d = lufsDelta {
+            summary += " · ⚠ loudness_mismatch (ΔLUFS \(fmtSigned(d, 2)) LU, |Δ| ≥ \(loudnessMismatchThresholdLu) LU): 대역 비교는 음량 보정 관점으로 해석"
+        }
+        summary += comparisonFlags.isEmpty ? " · mix_flags: none" : " · mix_flags: " + comparisonFlags.joined(separator: ", ")
 
         return [
             "summary": summary,
@@ -595,13 +784,20 @@ public enum MixAnalyzer {
                 "dominant_band": dominant,
                 "bands": bands
             ] as [String: Any],
+            "tone_balance": toneBalance,
+            "comparison_flags": comparisonFlags,
+            "flag_notes": flagNotes,
+            "loudness_guard": loudnessGuard,
             "flags": flags,
             "warnings": warnings,
             "method": [
                 "delta": "b - a (candidate minus reference)",
                 "loudness_standard": "ITU-R BS.1770-4",
                 "spectrum": "8-band mono-mix energy shares and spectral centroid per range; band delta in dB / percentage points",
-                "flags": "added = flags only in B, removed = flags only in A"
+                "flags": "added = flags only in B, removed = flags only in A (per-range measurement flags)",
+                "comparison_flags": "결정론적 임계치 기반(모두 delta = B − A): loudness_mismatch=abs(ΔLUFS)≥1.5 LU; low_end_buildup/reduction=Δlow(sub+bass share) ≥+5/≤−5 pp; mud_buildup/reduction=Δlow_mid share ≥+5/≤−5 pp; harshness_shift/reduction=Δhigh(high_mid+presence, 2–6 kHz) share ≥+5/≤−5 pp; air_gain/loss=Δair(brilliance+air, 6–20 kHz) share ≥+1/≤−1 pp; headroom_loss=Δheadroom_db≤−3 dB; clipping_increase=Δclipped_samples>0; crest_reduction=Δcrest_factor_db≤−2 dB; mono_regression=Δphase_correlation≤−0.15 또는 Δmono_sum_loss_db≤−1 dB; stereo_balance_shift=abs(Δstereo_balance_db)≥3 dB",
+                "tone_balance": "macro share sums from the 8-band share_pct (low=sub+bass, low_mid=low_mid, mid=mid, high=high_mid+presence, air=brilliance+air) with {a, b, delta}",
+                "loudness_guard": "|ΔLUFS| ≥ 1.5 LU이면 mismatch=true — 밴드·톤 delta는 음량 차이를 포함하므로 음량 보정 관점으로 해석"
             ] as [String: Any]
         ]
     }

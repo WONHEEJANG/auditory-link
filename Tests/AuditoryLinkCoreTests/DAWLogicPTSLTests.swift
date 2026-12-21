@@ -556,3 +556,147 @@ final class LogicProjectDataTests: XCTestCase {
         XCTAssertEqual(json["mixer_strips"] as? [String], ["Audio 1", "Aux 1"])
     }
 }
+
+// MARK: - v0.8 Logic markers + tempo events (ProjectData qSvE 0x16 / qSxT RTF / tempo)
+
+private func logicMarkerEvent(tick: Int, link: Int) -> [UInt8] {
+    var ev = [UInt8](repeating: 0, count: 48)
+    ev[0] = 0x12
+    let pos = UInt32(38400 + tick)
+    ev[4] = UInt8(pos & 0xFF); ev[5] = UInt8((pos >> 8) & 0xFF); ev[6] = UInt8((pos >> 16) & 0xFF); ev[7] = UInt8((pos >> 24) & 0xFF)
+    let linkValue = UInt32(link)
+    ev[0x10] = UInt8(linkValue & 0xFF); ev[0x11] = UInt8((linkValue >> 8) & 0xFF)
+    ev[0x12] = UInt8((linkValue >> 16) & 0xFF); ev[0x13] = UInt8((linkValue >> 24) & 0xFF)
+    ev[0x17] = 0x88
+    ev[0x1C] = 0x01
+    ev[0x27] = 0x88
+    return ev
+}
+
+private func logicSequenceTail() -> [UInt8] {
+    return [0xF1, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0x3F] + [UInt8](repeating: 0, count: 8)
+}
+
+private func logicMarkerSequencePayload(_ events: [[UInt8]]) -> [UInt8] {
+    var body: [UInt8] = []
+    for e in events { body.append(contentsOf: e) }
+    body.append(contentsOf: logicSequenceTail())
+    return body
+}
+
+private func logicTempoEvent(tick: Int, bpm: Double) -> [UInt8] {
+    var ev = [UInt8](repeating: 0, count: 32)
+    ev[0] = 0x60
+    let pos = UInt32(38400 + tick)
+    ev[4] = UInt8(pos & 0xFF); ev[5] = UInt8((pos >> 8) & 0xFF); ev[6] = UInt8((pos >> 16) & 0xFF); ev[7] = UInt8((pos >> 24) & 0xFF)
+    let raw = UInt32((bpm * 10000.0).rounded())
+    ev[0x10] = UInt8(raw & 0xFF); ev[0x11] = UInt8((raw >> 8) & 0xFF); ev[0x12] = UInt8((raw >> 16) & 0xFF); ev[0x13] = UInt8((raw >> 24) & 0xFF)
+    return ev
+}
+
+private func logicTempoSequencePayload(_ events: [[UInt8]]) -> [UInt8] {
+    var body: [UInt8] = []
+    for e in events { body.append(contentsOf: e) }
+    body.append(contentsOf: logicSequenceTail())
+    return body
+}
+
+private func logicTxSqRecord(link: Int, rtf: String) -> [UInt8] {
+    var payload = [UInt8](repeating: 0, count: 16)
+    payload.append(contentsOf: Array(rtf.utf8))
+    var rec = logicProjectDataRecord(tag: "TxSq", classId: 32, payload: payload)
+    rec[0x0A] = UInt8(link & 0xFF)
+    rec[0x0B] = UInt8((link >> 8) & 0xFF)
+    return rec
+}
+
+private func logicMarkerRTF(_ text: String) -> String {
+    return "{\\rtf1\\ansi\\ansicpg949\\cocoartf2822\\cocoatextscaling0\\cocoaplatform0{\\fonttbl\\f0\\fnil\\fcharset0 HelveticaNeue;}{\\colortbl;\\red255\\green255\\blue255;}{\\*\\expandedcolortbl;;\\cssrgb\\c100000\\c100000\\c100000\\c0;}\\pard\\tx560\\pardirnatural\\partightenfactor0\n\\f0\\fs24 \\cf2 \(text)}"
+}
+
+final class LogicProjectDataMarkerTests: XCTestCase {
+    func testParserExtractsMarkersNamesAndIgnoresOtherEventKinds() {
+        // A qSvE 0x16 record whose first event is another kind (0x11, like Nacre's 80-byte record)
+        // is ignored without flagging the sequence as malformed.
+        var otherSequence = [UInt8](repeating: 0, count: 64)
+        otherSequence[0] = 0x11
+        otherSequence.append(contentsOf: logicSequenceTail())
+        let data = logicProjectDataFile([
+            logicProjectDataRecord(tag: "gnoS", classId: 0, payload: [0]),
+            logicProjectDataRecord(tag: "EvSq", classId: 0x16, payload: logicMarkerSequencePayload([
+                logicMarkerEvent(tick: 15360, link: 8),
+                logicMarkerEvent(tick: 0, link: 4),
+            ])),
+            logicProjectDataRecord(tag: "EvSq", classId: 0x16, payload: otherSequence),
+            logicTxSqRecord(link: 4, rtf: logicMarkerRTF("Intro")),
+            logicTxSqRecord(link: 8, rtf: logicMarkerRTF("Chorus")),
+        ])
+        let summary = LogicProjectDataParser.parse(data: data)
+        XCTAssertNotNil(summary)
+        XCTAssertEqual(summary?.markers.count, 2)
+        XCTAssertEqual(summary?.markers.map { $0.tick }, [0, 15360])
+        XCTAssertEqual(summary?.markers.map { $0.link }, [4, 8])
+        XCTAssertEqual(summary?.markers.map { $0.name }, ["Intro", "Chorus"])
+        XCTAssertEqual(summary?.markerFormatUnexpected, false)
+        XCTAssertEqual(summary?.formatValid, true)
+    }
+
+    func testParserFlagsUnexpectedMarkerLayout() {
+        // Starts with marker 0x12 but the body is not a multiple of 48 bytes (plus 16-byte tail).
+        var payload = logicMarkerEvent(tick: 0, link: 4)
+        payload.append(contentsOf: [UInt8](repeating: 0, count: 16 + 8))
+        let data = logicProjectDataFile([
+            logicProjectDataRecord(tag: "EvSq", classId: 0x16, payload: payload),
+        ])
+        let summary = LogicProjectDataParser.parse(data: data)
+        XCTAssertEqual(summary?.markerFormatUnexpected, true)
+        XCTAssertTrue(summary?.markers.isEmpty ?? false)
+    }
+
+    func testRTFTextHandlesFontTableCP949AndUnicodeEscapes() {
+        let korean = logicMarkerRTF("\\'c8\\'c4\\'b7\\'c5") // 후렴 in CP949 (ansicpg949)
+        XCTAssertEqual(LogicRTFText.extract(from: Array(korean.utf8)), "후렴")
+        let unicode = "{\\rtf1\\ansi{\\fonttbl\\f0 Arial;}\\f0 \\u48148?\\u52380?}"
+        XCTAssertEqual(LogicRTFText.extract(from: Array(unicode.utf8)), "바천")
+        let spaced = logicMarkerRTF("00  Pearl")
+        XCTAssertEqual(LogicRTFText.extract(from: Array(spaced.utf8)), "00  Pearl")
+        XCTAssertNil(LogicRTFText.extract(from: Array("not rtf".utf8)))
+    }
+
+    func testLogicParserBuildsMarkersWithTempoMapSeconds() throws {
+        let bundle = makeLogicFixture(trackNames: nil)
+        let alt = bundle.appendingPathComponent("Alternatives/000")
+        let data = logicProjectDataFile([
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Smoked organ")),
+            logicProjectDataRecord(tag: "EvSq", classId: 0x16, payload: logicMarkerSequencePayload([
+                logicMarkerEvent(tick: 0, link: 4),
+                logicMarkerEvent(tick: 15360, link: 8),
+            ])),
+            logicProjectDataRecord(tag: "EvSq", classId: 0x03, payload: logicTempoSequencePayload([
+                logicTempoEvent(tick: 0, bpm: 110.0),
+                logicTempoEvent(tick: 3840, bpm: 55.0),
+            ])),
+            logicTxSqRecord(link: 4, rtf: logicMarkerRTF("Intro")),
+            logicTxSqRecord(link: 8, rtf: logicMarkerRTF("Chorus")),
+        ])
+        try data.write(to: alt.appendingPathComponent("ProjectData"))
+        let session = try LogicProjectParser.parse(bundleURL: bundle)
+        XCTAssertEqual(session.markers.count, 2)
+        XCTAssertEqual(session.markers.map { $0.name }, ["Intro", "Chorus"])
+        XCTAssertEqual(session.markers.map { $0.kind }, ["marker", "marker"])
+        XCTAssertEqual(session.markers[0].positionBeats ?? -1, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(session.markers[0].positionSeconds ?? -1, 0.0, accuracy: 0.001)
+        // tick 15360 = beat 16: 4 beats at 110 BPM (2.1818 s) + 12 beats at 55 BPM (13.0909 s)
+        XCTAssertEqual(session.markers[1].positionBeats ?? -1, 16.0, accuracy: 0.0001)
+        XCTAssertEqual(session.markers[1].positionSeconds ?? -1, 15.2727, accuracy: 0.01)
+        XCTAssertEqual(session.tempoMap.count, 2)
+        XCTAssertEqual(session.tempoMap.first?.bpm ?? 0, 110.0, accuracy: 0.001)
+        XCTAssertEqual(session.tempoMap.last?.beat ?? -1, 4.0, accuracy: 0.0001)
+        let json = session.dawJSONObject(detail: "summary", trackFilter: nil)
+        let markersJSON = json["markers"] as? [[String: Any]] ?? []
+        XCTAssertEqual(markersJSON.count, 2)
+        XCTAssertEqual(markersJSON[1]["name"] as? String, "Chorus")
+        XCTAssertNotNil(markersJSON[1]["position_seconds"] as? Double)
+        XCTAssertNotNil(json["tempo_map"] as? [[String: Any]])
+    }
+}

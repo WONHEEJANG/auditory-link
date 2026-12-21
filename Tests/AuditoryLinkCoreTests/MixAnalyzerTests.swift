@@ -302,4 +302,120 @@ final class MixAnalyzerTests: XCTestCase {
         let sFlags = silentCmp["flags"] as? [String: Any] ?? [:]
         XCTAssertTrue((sFlags["removed"] as? [String] ?? []).contains("silent_range"))
     }
+    // MARK: - v0.8 tone balance, loudness guard and comparison flags
+
+    private func mixedSamples(frames: Int, components: [(frequency: Double, amp: Float)], sampleRate: Int = 48000) -> ([Float], [Float]) {
+        var l = [Float](repeating: 0, count: frames)
+        var r = [Float](repeating: 0, count: frames)
+        for i in 0..<frames {
+            let t = Double(i) / Double(sampleRate)
+            var v: Float = 0
+            for c in components { v += Float(sin(2.0 * Double.pi * c.frequency * t)) * c.amp }
+            l[i] = v
+            r[i] = v
+        }
+        return (l, r)
+    }
+
+    func testAnalyzeToneBalanceAndLoudnessRangeHint() {
+        let (l, r) = sineSamples(frames: 48000, frequency: 1000, ampL: 0.5, ampR: 0.5)
+        let out = MixAnalyzer.analyze(left: l, right: r, durationMs: 1000)
+        let tone = out["tone_balance"] as? [String: Any] ?? [:]
+        XCTAssertGreaterThan(doubleValue(tone["mid_share_pct"]) ?? 0, 90.0)
+        XCTAssertLessThan(doubleValue(tone["low_share_pct"]) ?? 100, 5.0)
+        XCTAssertNotNil(doubleValue(tone["air_share_pct"]))
+        XCTAssertNotNil(doubleValue(tone["tilt_db"]))
+        XCTAssertNotNil(tone["definitions"] as? [String: Any])
+        let dyn = out["dynamics"] as? [String: Any] ?? [:]
+        let hint = doubleValue(dyn["loudness_range_hint_lu"])
+        XCTAssertNotNil(hint)
+        XCTAssertGreaterThanOrEqual(hint ?? -99, 0.0)
+        let summary = out["summary"] as? String ?? ""
+        XCTAssertTrue(summary.contains("tone"))
+
+        // A low-frequency-heavy signal tilts toward low end (negative tilt_db).
+        let (lowL, lowR) = sineSamples(frames: 48000, frequency: 100, ampL: 0.5, ampR: 0.5)
+        let lowOut = MixAnalyzer.analyze(left: lowL, right: lowR, durationMs: 1000)
+        let lowTone = lowOut["tone_balance"] as? [String: Any] ?? [:]
+        XCTAssertGreaterThan(doubleValue(lowTone["low_share_pct"]) ?? 0, 90.0)
+        XCTAssertLessThan(doubleValue(lowTone["tilt_db"]) ?? 99, 0.0)
+    }
+
+    func testCompareFlagsLoudnessMismatchWhenDeltaLufsExceedsThreshold() {
+        let (aL, aR) = sineSamples(frames: 48000, frequency: 1000, ampL: 0.5, ampR: 0.5)
+        let (bL, bR) = sineSamples(frames: 48000, frequency: 1000, ampL: 0.25, ampR: 0.25)
+        let a = MixAnalyzer.analyze(left: aL, right: aR, durationMs: 1000)
+        let b = MixAnalyzer.analyze(left: bL, right: bR, durationMs: 1000)
+        let out = MixAnalyzer.compare(a: a, b: b)
+        let flags = out["comparison_flags"] as? [String] ?? []
+        XCTAssertTrue(flags.contains("loudness_mismatch"), "\(flags)")
+        let guardObj = out["loudness_guard"] as? [String: Any] ?? [:]
+        XCTAssertEqual(guardObj["mismatch"] as? Bool, true)
+        XCTAssertEqual(doubleValue(guardObj["threshold_lu"]) ?? 0, 1.5, accuracy: 0.0001)
+        XCTAssertLessThan(doubleValue(guardObj["delta_lufs"]) ?? 0, -1.5)
+        let notes = out["flag_notes"] as? [String: String] ?? [:]
+        XCTAssertNotNil(notes["loudness_mismatch"])
+        let summary = out["summary"] as? String ?? ""
+        XCTAssertTrue(summary.contains("loudness_mismatch"))
+        // Same range vs itself has no comparison flags and no loudness mismatch.
+        let same = MixAnalyzer.compare(a: a, b: a)
+        XCTAssertTrue((same["comparison_flags"] as? [String] ?? []).isEmpty)
+        XCTAssertEqual((same["loudness_guard"] as? [String: Any] ?? [:])["mismatch"] as? Bool, false)
+        XCTAssertTrue((same["summary"] as? String ?? "").contains("mix_flags: none"))
+    }
+
+    func testCompareFlagsBandBuildupsAndAirGain() {
+        // A: 1000 Hz only (mid-heavy). B: 100/300/3000/8000/15000 Hz mixture (low, low_mid, high_mid, brilliance, air).
+        let (aL, aR) = mixedSamples(frames: 48000, components: [(1000, 0.5)])
+        let (bL, bR) = mixedSamples(frames: 48000, components: [(100, 0.25), (300, 0.25), (3000, 0.25), (8000, 0.25), (15000, 0.25)])
+        let a = MixAnalyzer.analyze(left: aL, right: aR, durationMs: 1000)
+        let b = MixAnalyzer.analyze(left: bL, right: bR, durationMs: 1000)
+        let out = MixAnalyzer.compare(a: a, b: b)
+        let flags = out["comparison_flags"] as? [String] ?? []
+        for expected in ["low_end_buildup", "mud_buildup", "harshness_shift", "air_gain"] {
+            XCTAssertTrue(flags.contains(expected), "expected \(expected) in \(flags)")
+        }
+        let tone = out["tone_balance"] as? [String: Any] ?? [:]
+        let low = tone["low_share_pct"] as? [String: Any] ?? [:]
+        XCTAssertGreaterThan(doubleValue(low["delta"]) ?? 0, 5.0)
+        let notes = out["flag_notes"] as? [String: String] ?? [:]
+        XCTAssertNotNil(notes["low_end_buildup"])
+    }
+
+    func testCompareFlagsHeadroomLossMonoRegressionAndClipping() {
+        let (aL, aR) = sineSamples(frames: 48000, frequency: 1000, ampL: 0.5, ampR: 0.5)
+        // B: L full-scale sine, R phase-inverted at half amplitude -> clipped, 0 dBFS headroom, negative correlation.
+        var bL = [Float](repeating: 0, count: 48000)
+        var bR = [Float](repeating: 0, count: 48000)
+        for i in 0..<48000 {
+            let t = Double(i) / 48000.0
+            let v = Float(sin(2.0 * Double.pi * 1000 * t))
+            bL[i] = v
+            bR[i] = -0.5 * v
+        }
+        let a = MixAnalyzer.analyze(left: aL, right: aR, durationMs: 1000)
+        let b = MixAnalyzer.analyze(left: bL, right: bR, durationMs: 1000)
+        let out = MixAnalyzer.compare(a: a, b: b)
+        let flags = out["comparison_flags"] as? [String] ?? []
+        XCTAssertTrue(flags.contains("headroom_loss"), "\(flags)")
+        XCTAssertTrue(flags.contains("clipping_increase"), "\(flags)")
+        XCTAssertTrue(flags.contains("mono_regression"), "\(flags)")
+    }
+
+    func testCompareFlagsCrestReductionOnClippedSquareLikeSignal() {
+        let (aL, aR) = sineSamples(frames: 48000, frequency: 1000, ampL: 0.5, ampR: 0.5)
+        var bL = [Float](repeating: 0, count: 48000)
+        var bR = [Float](repeating: 0, count: 48000)
+        for i in 0..<48000 {
+            let t = Double(i) / 48000.0
+            let v = max(-1.0, min(1.0, Float(sin(2.0 * Double.pi * 1000 * t)) * 4.0))
+            bL[i] = v
+            bR[i] = v
+        }
+        let a = MixAnalyzer.analyze(left: aL, right: aR, durationMs: 1000)
+        let b = MixAnalyzer.analyze(left: bL, right: bR, durationMs: 1000)
+        let out = MixAnalyzer.compare(a: a, b: b)
+        let flags = out["comparison_flags"] as? [String] ?? []
+        XCTAssertTrue(flags.contains("crest_reduction"), "\(flags)")
+    }
 }

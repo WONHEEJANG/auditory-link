@@ -31,7 +31,7 @@ final class ServerTests: XCTestCase {
 
         let ok = await httpCall(server: server, method: "GET", path: "/v1/capabilities", requestId: "req-test-42")
         XCTAssertEqual(ok.status, 200)
-        XCTAssertEqual(ok.json["version"] as? String, "0.7")
+        XCTAssertEqual(ok.json["version"] as? String, "0.8")
         XCTAssertEqual(ok.json["request_id"] as? String, "req-test-42")
 
         let unknown = await httpCall(server: server, method: "GET", path: "/v1/nope")
@@ -64,7 +64,7 @@ final class ServerTests: XCTestCase {
         let cap = await httpCall(server: server, method: "GET", path: "/v1/capabilities")
         XCTAssertEqual(cap.status, 200)
         let json = cap.json
-        XCTAssertEqual(json["version"] as? String, "0.7")
+        XCTAssertEqual(json["version"] as? String, "0.8")
         XCTAssertEqual(json["state"] as? String, "capturing")
         let capture = json["capture"] as? [String: Any] ?? [:]
         XCTAssertEqual(capture["active"] as? Bool, true)
@@ -183,7 +183,7 @@ final class ServerTests: XCTestCase {
         // 1) measure_range (500 ms → 2 windows)
         let measure = await httpCall(server: server, method: "POST", path: "/v1/measure", body: ["session_id": sid, "duration_ms": 500], requestId: "req-m1")
         XCTAssertEqual(measure.status, 200)
-        XCTAssertEqual(measure.json["version"] as? String, "0.7")
+        XCTAssertEqual(measure.json["version"] as? String, "0.8")
         XCTAssertEqual(measure.json["request_id"] as? String, "req-m1")
         XCTAssertEqual(measure.json["range_id"] as? String, "r1")
         XCTAssertEqual(measure.json["pass_id"] as? String, "p1")
@@ -346,7 +346,7 @@ final class ServerTests: XCTestCase {
         let analysis = await httpCall(server: server, method: "POST", path: "/v1/analyze", body: ["session_id": sid, "range_id": rangeId], requestId: "req-a2")
         XCTAssertEqual(analysis.status, 200, "error: \(analysis.json)")
         let json = analysis.json
-        XCTAssertEqual(json["version"] as? String, "0.7")
+        XCTAssertEqual(json["version"] as? String, "0.8")
         XCTAssertEqual(json["request_id"] as? String, "req-a2")
         XCTAssertEqual(json["range_id"] as? String, rangeId)
         XCTAssertEqual(json["session_id"] as? String, sid)
@@ -701,7 +701,7 @@ final class ServerTests: XCTestCase {
         let cmp = await httpCall(server: server, method: "POST", path: "/v1/compare", body: ["session_id": sid, "range_id_a": rangeA, "range_id_b": rangeB], requestId: "req-cmp")
         XCTAssertEqual(cmp.status, 200, "error: \(cmp.json)")
         let json = cmp.json
-        XCTAssertEqual(json["version"] as? String, "0.7")
+        XCTAssertEqual(json["version"] as? String, "0.8")
         XCTAssertEqual(json["request_id"] as? String, "req-cmp")
         XCTAssertEqual(json["session_id"] as? String, sid)
         XCTAssertEqual(json["requires_approval"] as? Bool, false)
@@ -752,6 +752,18 @@ final class ServerTests: XCTestCase {
         XCTAssertTrue((flags["a"] as? [String] ?? []).contains("clipping_detected"))
         XCTAssertFalse((flags["b"] as? [String] ?? []).contains("clipping_detected"))
         XCTAssertTrue((flags["removed"] as? [String] ?? []).contains("clipping_detected"))
+
+        // v0.8: loudness guard + comparison flags + tone balance.
+        let guardObj = json["loudness_guard"] as? [String: Any] ?? [:]
+        XCTAssertEqual(guardObj["mismatch"] as? Bool, true)
+        XCTAssertEqual((guardObj["threshold_lu"] as? NSNumber)?.doubleValue ?? 0, 1.5, accuracy: 0.0001)
+        let cmpFlags = json["comparison_flags"] as? [String] ?? []
+        XCTAssertTrue(cmpFlags.contains("loudness_mismatch"), "\(cmpFlags)")
+        let cmpNotes = json["flag_notes"] as? [String: String] ?? [:]
+        XCTAssertNotNil(cmpNotes["loudness_mismatch"])
+        let toneBalance = json["tone_balance"] as? [String: Any] ?? [:]
+        XCTAssertNotNil(toneBalance["low_share_pct"] as? [String: Any])
+        XCTAssertNotNil(toneBalance["air_share_pct"] as? [String: Any])
 
         let auditEntries = server.audit.readEntries().filter { ($0["tool"] as? String) == "compare_ranges" }
         XCTAssertEqual(auditEntries.count, 1)
