@@ -88,7 +88,7 @@ final class AudioFileLoaderTests: XCTestCase {
         let wav = WAVEncoder.encode16(left: l, right: r)
         let url = writeTempFileData(wav, name: "ref-48k.wav")
         let loaded = try AudioFileLoader.load(path: url.path)
-        XCTAssertEqual(loaded.frameCount, 48000, accuracy: 4)
+        XCTAssertEqual(Double(loaded.frameCount), 48000, accuracy: 4)
         XCTAssertEqual(loaded.sampleRate, 48000)
         XCTAssertEqual(loaded.sourceSampleRate, 48000, accuracy: 0.01)
         XCTAssertEqual(loaded.sourceChannels, 2)
@@ -99,7 +99,7 @@ final class AudioFileLoaderTests: XCTestCase {
         let peakR = loaded.right.map { abs($0) }.max() ?? 0
         XCTAssertEqual(Double(peakL), 0.5, accuracy: 0.02)
         XCTAssertEqual(Double(peakR), 0.25, accuracy: 0.02)
-        XCTAssertEqual(loaded.durationMs, 1000, accuracy: 2)
+        XCTAssertEqual(Double(loaded.durationMs), 1000, accuracy: 2)
     }
 
     func testResamples44kAndHonorsSelectionRange() throws {
@@ -108,7 +108,7 @@ final class AudioFileLoaderTests: XCTestCase {
         let loaded = try AudioFileLoader.load(path: url.path, startSec: 0.5, endSec: 1.5)
         XCTAssertTrue(loaded.resampled)
         XCTAssertEqual(loaded.sourceSampleRate, 44100, accuracy: 1.0)
-        XCTAssertEqual(loaded.frameCount, 48000, accuracy: 400)
+        XCTAssertEqual(Double(loaded.frameCount), 48000, accuracy: 400)
         XCTAssertEqual(loaded.startSec, 0.5, accuracy: 0.01)
         XCTAssertEqual(loaded.endSec, 1.5, accuracy: 0.02)
         let peakL = loaded.left.map { abs($0) }.max() ?? 0
@@ -122,7 +122,7 @@ final class AudioFileLoaderTests: XCTestCase {
         let url = writeTempFileData(wav, name: "ref-mono.wav")
         let loaded = try AudioFileLoader.load(path: url.path)
         XCTAssertEqual(loaded.sourceChannels, 1)
-        XCTAssertEqual(loaded.frameCount, 48000, accuracy: 4)
+        XCTAssertEqual(Double(loaded.frameCount), 48000, accuracy: 4)
         let out = MixAnalyzer.analyze(left: loaded.left, right: loaded.right, durationMs: loaded.durationMs)
         let stereo = out["stereo"] as? [String: Any] ?? [:]
         XCTAssertEqual(v012Double(stereo["phase_correlation"]) ?? 9, 1.0, accuracy: 0.01)

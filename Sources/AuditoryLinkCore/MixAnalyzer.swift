@@ -1260,7 +1260,12 @@ public enum MixAnalyzer {
         } else {
             thDelta = ""
         }
-        let summary = String(format: "reference(%@) convergence: 8밴드 RMS %.2f → %.2f dB (Δ %+.2f) — B %@%@ · improved %d", name, distAVal, distBVal, deltaDistance ?? 0.0, directionText, "", improved.count) + " [" + improved.joined(separator: ", ") + "]" + " · regressed \(regressed.count)" + (regressed.isEmpty ? "" : " [" + regressed.joined(separator: ", ") + "]") + " · converged: \(converged ? "true" : "false")" + thDelta
+        var summary: String = String(format: "reference(%@) convergence: 8밴드 RMS %.2f → %.2f dB (Δ %+.2f) — B %@ · improved %d", name, distAVal, distBVal, deltaDistance ?? 0.0, directionText, improved.count)
+        summary += " [" + improved.joined(separator: ", ") + "]"
+        summary += " · regressed \(regressed.count)"
+        if !regressed.isEmpty { summary += " [" + regressed.joined(separator: ", ") + "]" }
+        summary += " · converged: " + (converged ? "true" : "false")
+        summary += thDelta
         return [
             "reference_file_name": name,
             "distance_a_db": comparisonValue(cmpA.distanceRmsDb, 2),

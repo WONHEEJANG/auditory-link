@@ -108,7 +108,7 @@ public final class AuditoryLinkServer {
         let url = AuditoryLinkServer.referenceFileURL(home: homeDirectory)
         do {
             if let sel = defaultReference {
-                try EndpointStore.ensureDirectory(home: homeDirectory)
+                try EndpointStore.ensureDirectory(homeDirectory)
                 let data = try JSONEncoder().encode(sel)
                 try data.write(to: url, options: .atomic)
                 try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
