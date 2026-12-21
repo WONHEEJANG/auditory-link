@@ -1,9 +1,24 @@
-# Auditory Link v0.6
+# Auditory Link v0.7
 
 **한 번 켜면, 기존 AI가 DAW 소리와 세션 데이터를 받는다.** macOS 메뉴 막대 앱이 DAW에서 재생 중인 출력 소리를 최근 30초간 메모리에만 보관해 측정값·**믹스 진단**·스펙트로그램·(매회 승인된) 원음을 로컬 MCP로 전달하고, v0.4부터는 **REAPER·Ableton Live·Logic Pro·Pro Tools(PTSL) 프로젝트의 세션 전체 데이터**(템포·박자표·플레이헤드·선택·루프·마커/로케이터·마스터 버스·전체 트랙·라우팅·플러그인 체인/파라미터·센드·클립·MIDI 노트·오토메이션)를 에이전트에게 읽기 전용으로 제공합니다.
 
-> 상태: **v0.6** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.6 변경점은 아래 [v0.6 변경점](#v06-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §13, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md). 최신 릴리스: [v0.6.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.6.0) · [v0.5.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.5.0).
+> 상태: **v0.7** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.7 변경점은 아래 [v0.7 변경점](#v07-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §14, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md). 최신 릴리스: [v0.7.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.7.0) · [v0.6.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.6.0) · [v0.5.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.5.0).
 > 원 PRD: `Auditory Link PRD v1.0` → 변경점은 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md).
+
+## v0.7 변경점 (2026-12-21)
+
+- **Logic Pro 실사용 프로젝트 맥락 보강** (`DAWLogic.swift`): Logic Pro 13은 `DisplayState.plist`에 트랙 이름을 두지 않아 `Track 1..N` 자리표시로 나오던 문제를 해결.
+  - `Alternatives/<nnn>/ProjectData` 바이너리 레코드 스트림(24 B 헤더 + 36 B 헤더 레코드, 태그 역순·payloadSize u32@0x1C)을 읽기 전용으로 파싱해 **트랙 이름**을 추출(`qeSM` 시퀀스 classId 0x17, record+0x34 u16 길이 + UTF-8 — 한글·NFD 포함). `Track Automation Root Folder`·`Track Alternatives`·`Global Harmonies`·`Automation`/`오토 메이션`·`Trash`/`휴지통`·`Untitled`/`무제` 같은 컨테이너/자리표시 이름은 제외.
+  - 실사용 `Nacre.logicx`(8트랙) → `Smoked organ`, `Upright bass`, `Blue velvet`, `Vibraphone`, `Chamber strings`, `Wah clavinet`, `Night kit`, `Celesta` (개수는 MetaData `NumberOfTracks`와 일치 확인).
+  - `MetaData.plist`의 `SongKey`+`SongGenderKey` → `daw.key_signature` (예: `"F minor"`).
+  - `AuCO` 채널 스트립 레코드(record+0x61 NUL 종료 이름) → `daw.mixer_strips` (`Audio 1`, `Input 1`, `Aux 1`, … 최대 64개).
+  - 레코드 워크가 파일 끝에 정확히 닿지 않거나 레코드가 잘리면 `formatValid:false` + warning — 프로젝트를 실패시키지 않는다. 프로젝트 파일은 절대 수정하지 않는다.
+- **A/B 비교 툴 `compare_ranges`** (MCP 툴 9개 → **10개**, HTTP `POST /v1/compare`): 두 `range_id`의 믹스 진단 차이를 한눈에 비교. A=기준(reference), B=비교 대상(candidate), 모든 `delta`는 **B − A**. 파생 측정이라 원음 승인 불요·`measure_only`에서도 허용.
+  - 비교 항목: `loudness.integrated_lufs`·`momentary_max_lufs`, `levels.peak_dbfs_max`·`rms_dbfs_overall`·`crest_factor_db`·`headroom_db`·`clipped_samples`, `stereo.phase_correlation`·`mono_sum_loss_db`·`stereo_balance_db`·`side_mid_ratio_db`, `spectrum.centroid_hz`·`dominant_band{a,b,changed}`·`bands[8]{id, energy_dbfs{a,b,delta}, share_pct{a,b,delta}}`, `flags{a,b,added,removed}`, `warnings`, `summary`, `method`.
+  - `get_capabilities.comparison` 추가. 같은 수신처·회차의 유효한 `range_id` 두 개가 필요하며 아니면 `STALE_RANGE`.
+- **자가 진단 `auditory-link-mcp --doctor`** (`Doctor.swift`): `endpoint.json` 존재·0600 권한·디코드 → 앱 프로세스 생존 → `GET /v1/capabilities` 응답 → 캡처 상태/권한(`capturing`·`stopped`·`waiting_permission`) → 공유 정책 → 승인 대기/쿨다운 → DAW 어댑터 연결 → Claude Desktop/Codex 설정 파일에서 `auditory-link` 발견 여부를 `[OK]/[WARN]/[FAIL]/[INFO]` 표로 출력하고, 실패·경고마다 해결 가이드를 제시. 오류가 있으면 종료 코드 1.
+- **메뉴막대 "자가 진단" 섹션**: 상태·소스·정책·엔드포인트(권한)·DAW 어댑터(트랙 이름·키 포함)·수신처·승인 대기를 한 화면에 표시하고 **"진단 복사"** 버튼으로 클립보드에 요약 보고서를 복사.
+- 프로토콜 `0.7`, MCP 서버 `0.7.0`, 앱 번들 `0.7.0`. 기존 안전 계약(원음 승인·60초 쿨다운·수신처 fail-closed·0600 토큰)과 오류 코드는 그대로.
 
 ## v0.6 변경점 (2026-12-21)
 
@@ -72,7 +87,7 @@
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
                                     ▲ Authorization: Bearer <token> (0600 파일)
 ┌───────────────────────────────┐   │
-│  auditory-link-mcp (stdio)    │───┘   MCP JSON-RPC 2.0 · 툴 9개
+│  auditory-link-mcp (stdio)    │───┘   MCP JSON-RPC 2.0 · 툴 10개
 │  Claude Desktop · Codex ·     │
 │  ChatGPT 데스크탑 등           │
 └───────────────────────────────┘
@@ -103,7 +118,7 @@
 ```bash
 swift build                 # 전 타겟 디버그 빌드
 swift test                  # 단위 + HTTP + MCP 통합 테스트 (XCTest)
-bash scripts/make-app.sh    # dist/AuditoryLink.app (+ dist/AuditoryLink-0.6.0-macOS.zip) 생성, ad-hoc 서명
+bash scripts/make-app.sh    # dist/AuditoryLink.app (+ dist/AuditoryLink-0.7.0-macOS.zip) 생성, ad-hoc 서명
 open dist/AuditoryLink.app
 ```
 
@@ -217,7 +232,7 @@ env = { AUDITORY_LINK_RECIPIENT = "codex" }
 | `POST /v1/stop` | `{}` | 중지 및 지우기 |
 | `POST /v1/consent/respond` | `{approval_id, decision:"allow"\|"deny"}` | **앱 내부 전용**: 헤더 `X-AuditoryLink-Consent-Key`(메모리에만 존재) 필요. 테스트 모드에서만 `endpoint.json`에 키가 노출됨 |
 
-모든 응답에 `version:"0.6"`과 `request_id`(요청 헤더 `X-AuditoryLink-Request-Id`를 그대로 echo, 없으면 생성)가 들어갑니다. 수신처 별칭은 `X-AuditoryLink-Recipient` 헤더로 전달하며, `range_id`는 만든 수신처만 쓸 수 있습니다.
+모든 응답에 `version:"0.7"`과 `request_id`(요청 헤더 `X-AuditoryLink-Request-Id`를 그대로 echo, 없으면 생성)가 들어갑니다. 수신처 별칭은 `X-AuditoryLink-Recipient` 헤더로 전달하며, `range_id`는 만든 수신처만 쓸 수 있습니다.
 
 ## 보안 모델 (v0.4에서 지키는 것)
 

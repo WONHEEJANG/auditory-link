@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="0.6.0"
+VERSION="0.7.0"
 DIST_DIR="dist"
 APP_DIR="$DIST_DIR/AuditoryLink.app"
 CONFIG="${1:-release}"
@@ -56,7 +56,7 @@ ditto -c -k --keepParent "$APP_DIR" "$ZIP"
 # CI workflow artifact path is still pinned to 0.3.0 (the GitHub App token in this workspace
 # cannot edit .github/workflows/* without the workflows permission). In GitHub Actions only,
 # also emit the legacy-named archive so the existing Upload step succeeds until the workflow
-# artifact name is bumped to 0.6.0 by a user with workflows permission.
+# artifact name is bumped to 0.7.0 by a user with workflows permission.
 if [ "${GITHUB_ACTIONS:-}" = "true" ] && [ "$VERSION" != "0.3.0" ]; then
   LEGACY_ZIP="$DIST_DIR/AuditoryLink-0.3.0-macOS.zip"
   rm -f "$LEGACY_ZIP"

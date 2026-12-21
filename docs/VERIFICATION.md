@@ -144,3 +144,13 @@ v0.4의 핵심은 모의/스텁이 아니라 **실제 포맷 파싱 → 통합 `
 - 온보딩(같은 사이클): 메뉴막대 **"MCP 연결"** 섹션 — `Claude Desktop` · `Codex` · `기타 JSON` 설정 스니펫을 클릭 한 번에 클립보드 복사(`MCPConfigSnippets` + `MenuBarView`, 접근성 id `mcp-copy-claude`·`mcp-copy-codex`·`mcp-copy-generic`), 설정 파일 경로 안내. `MCPConfigSnippetsTests` 3개.
 - CI 결과 (v0.6, PR #3): 1차 50763593446 빌드 실패(`Any(...)` 생성자) → 50763916070 테스트 2건 실패(DAW E2E 툴 수 8→9, BS.1770 게이팅 기대값) → run [50764535044](https://github.com/WONHEEJANG/auditory-link/actions/runs/50764535044) (`326fe68`) **success** — Build ✅ · XCTest **141개 0 실패** (35.86 s) · `make-app.sh` 0.6.0 ✅ · 헤드리스 E2E `SELFTEST OK — all assertions passed`(툴 9개 + `analyze_range` 값: peak [0.00, −6.02], overall RMS −5.05, crest 5.05, headroom 0.00, clipped 0, 상관 1.000, 모노 손실 −0.46, 밸런스 6.02, 사이드/미드 −9.54, LUFS −2.03, gating 7/7, centroid 1000.0 Hz, mid share 100.00%, flags `[low_headroom, stereo_imbalance]`) · QA-07 벤치 p50 **4.06** / p95 **7.57** / p99 9.51 / max 14.79 ms (기준 ≤500) · 아티팩트 업로드 ✅. 온보딩 커밋(`5332f6a`) CI: run [50765059931](https://github.com/WONHEEJANG/auditory-link/actions/runs/50765059931) **success** — XCTest **144개 0 실패**(44.23 s, `MCPConfigSnippetsTests` 3개 포함), 헤드리스 E2E `SELFTEST OK`, QA-07 벤치 p50 **5.18** / p95 **8.04** ms, 아티팩트 업로드 ✅. PR #3 머지 커밋 `137f40a`, 최종 문서 커밋 `db8241e` main CI run [50765806745](https://github.com/WONHEEJANG/auditory-link/actions/runs/50765806745) **success**. **v0.6.0 릴리스**: 태그 `v0.6.0`→`db8241e`, 자산 `AuditoryLink-0.6.0-macOS.zip` 1,550,337 B, sha256 `8433859f2cb3be714a14bf59575fddd2ea06c7363c7e8f46735552a4e6e1c6eb`.
 
+
+## 8. v0.7 검증 (2026-12-21 · 7차 사이클 — Logic 맥락·`compare_ranges`·`--doctor`)
+
+- 추가: MCP 툴 **10개** — ⑩ `compare_ranges {session_id, range_id_a, range_id_b}` → A↔B 델타(`delta = B − A`): `loudness`(integrated/momentary LUFS)·`levels`(peak/RMS/crest/headroom/clipped)·`stereo`(상관/모노 손실/밸런스/사이드미드)·`spectrum`(centroid·dominant_band changed·8밴드 energy/share `{a,b,delta}`)·`flags{a,b,added,removed}`·`warnings`·`summary`·`method`. HTTP `POST /v1/compare`, `get_capabilities.comparison`.
+- Logic `ProjectData` 읽기 전용 파서(`LogicProjectDataParser`): `qeSM`(classId 0x17) record+0x34 이름 → 트랙 이름, `AuCO` record+0x61 → `daw.mixer_strips`, `MetaData.plist` `SongKey`/`SongGenderKey` → `daw.key_signature`. 컨테이너/자리표시 이름 필터, 레코드 워크 정합성·잘림 처리(`formatValid`).
+- 자가 진단 `auditory-link-mcp --doctor`(`MCPDoctor`, `Doctor.swift`) + 메뉴막대 \"자가 진단\" 섹션·\"진단 복사\".
+- 신규 XCTest: `LogicProjectDataTests` 4, `MCPDoctorTests` 6, `MixAnalyzerTests` compare 2, `ServerTests.testCompareRangesEndpointDeltaAndValidation` 1 + 기존 버전·툴 수 기대값 갱신(0.6→0.7, 9→10) + MCP 통합 `compare_ranges` 호출 검증.
+- 프로토콜 `0.7`, MCP `0.7.0`, 앱 번들 `0.7.0`.
+- CI 결과: (CI 후 갱신 예정)
+- 맥북 실기 검증: (실기 후 갱신 예정)

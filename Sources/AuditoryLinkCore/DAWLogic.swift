@@ -440,6 +440,116 @@ public enum LogicMediaScanner {
     }
 }
 
+// MARK: - v0.7: Logic ProjectData (binary) best-effort context
+
+/// Best-effort, read-only summary extracted from `Alternatives/<nnn>/ProjectData`.
+/// The file is a 24-byte header followed by a flat run of records. Each record has a 36-byte
+/// header (4-byte tag stored reversed at 0, classId u16 at +6, payloadSize u32 at +0x1C) followed
+/// by its payload. Only track names (qeSM sequences, classId 0x17) and mixer channel-strip
+/// names (AuCO) are read; everything else is skipped without touching the project.
+public struct LogicProjectDataSummary: Equatable {
+    public var trackNames: [String]
+    public var channelStripNames: [String]
+    public var recordCount: Int
+    public var noteSequenceCount: Int
+    public var formatValid: Bool
+
+    public init(trackNames: [String], channelStripNames: [String], recordCount: Int, noteSequenceCount: Int, formatValid: Bool) {
+        self.trackNames = trackNames
+        self.channelStripNames = channelStripNames
+        self.recordCount = recordCount
+        self.noteSequenceCount = noteSequenceCount
+        self.formatValid = formatValid
+    }
+}
+
+public enum LogicProjectDataParser {
+    public static let maxFileBytes = 64 * 1024 * 1024
+    public static let maxNames = 64
+    public static let maxNameBytes = 400
+    private static let noteSequenceClassId: UInt16 = 0x17
+    /// Display-only container / placeholder sequence names that are not user tracks
+    /// (Logic localises these: e.g. "Automation" → "오토 메이션", "Untitled" → "무제").
+    private static let containerNameKeys: Set<String> = [
+        "trackautomationrootfolder", "trackalternatives", "globalharmonies",
+        "automation", "오토메이션", "オートメーション", "trash", "휴지통", "untitled", "무제"
+    ]
+
+    static func normalizedKey(_ name: String) -> String {
+        return name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: " ", with: "")
+    }
+
+    private static func u16(_ bytes: [UInt8], _ offset: Int) -> UInt16 {
+        return UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
+    }
+
+    private static func u32(_ bytes: [UInt8], _ offset: Int) -> UInt32 {
+        return UInt32(bytes[offset]) | (UInt32(bytes[offset + 1]) << 8) | (UInt32(bytes[offset + 2]) << 16) | (UInt32(bytes[offset + 3]) << 24)
+    }
+
+    private static func readableString(_ bytes: [UInt8]) -> String? {
+        guard let raw = String(bytes: bytes, encoding: .utf8) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        for scalar in trimmed.unicodeScalars where scalar.value < 0x20 && scalar != "\t" {
+            return nil
+        }
+        return trimmed.precomposedStringWithCanonicalMapping
+    }
+
+    /// u16-length-prefixed UTF-8 name at record+0x34 (qeSM sequence / track name).
+    private static func sequenceName(_ bytes: [UInt8], recordOffset: Int) -> String? {
+        let field = recordOffset + 0x34
+        guard field + 2 <= bytes.count else { return nil }
+        let length = Int(u16(bytes, field))
+        guard length > 0, length <= maxNameBytes, field + 2 + length <= bytes.count else { return nil }
+        return readableString(Array(bytes[(field + 2)..<(field + 2 + length)]))
+    }
+
+    /// NUL-terminated channel-strip name at record+0x61 (mixer channel strip records).
+    private static func channelStripName(_ bytes: [UInt8], recordOffset: Int) -> String? {
+        let start = recordOffset + 0x61
+        guard start < bytes.count else { return nil }
+        var end = start
+        while end < bytes.count, end - start < 32, bytes[end] != 0 { end += 1 }
+        guard end > start else { return nil }
+        return readableString(Array(bytes[start..<end]))
+    }
+
+    public static func parse(data: Data) -> LogicProjectDataSummary? {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 0x18, bytes[0] == 0x23, bytes[1] == 0x47, bytes[2] == 0xC0, bytes[3] == 0xAB else { return nil }
+        let mseqTag: [UInt8] = [0x71, 0x65, 0x53, 0x4D] // on disk "qeSM" → readable "MSeq"
+        let aucoTag: [UInt8] = [0x4F, 0x43, 0x75, 0x41] // on disk "OCuA" → readable "AuCO"
+        var pos = 0x18
+        var recordCount = 0
+        var noteSequenceCount = 0
+        var trackNames: [String] = []
+        var strips: [String] = []
+        var invalid = false
+        while pos + 0x24 <= bytes.count {
+            let tag: [UInt8] = [bytes[pos + 3], bytes[pos + 2], bytes[pos + 1], bytes[pos]]
+            let classId = u16(bytes, pos + 6)
+            let payloadSize = Int(u32(bytes, pos + 0x1C))
+            guard payloadSize <= bytes.count - pos - 0x24 else { invalid = true; break }
+            if tag == mseqTag && classId == noteSequenceClassId {
+                noteSequenceCount += 1
+                if trackNames.count < maxNames, let name = sequenceName(bytes, recordOffset: pos), !containerNameKeys.contains(normalizedKey(name)) {
+                    if trackNames.last != name { trackNames.append(name) }
+                }
+            } else if tag == aucoTag {
+                if strips.count < maxNames, let name = channelStripName(bytes, recordOffset: pos), !strips.contains(name) {
+                    strips.append(name)
+                }
+            }
+            recordCount += 1
+            pos += 0x24 + payloadSize
+        }
+        let formatValid = !invalid && pos == bytes.count && recordCount > 0
+        return LogicProjectDataSummary(trackNames: trackNames, channelStripNames: strips, recordCount: recordCount, noteSequenceCount: noteSequenceCount, formatValid: formatValid)
+    }
+}
+
 // MARK: - Logic Pro (.logicx bundle) parser
 
 public enum LogicProjectParser {
@@ -512,8 +622,17 @@ public enum LogicProjectParser {
             timeSignature = DAWTimeSignature(numerator: n, denominator: d)
         }
         let trackCount = max(0, plistInt(meta["NumberOfTracks"]) ?? 0)
+        // v0.7: key signature — Logic stores the tonic in SongKey and the mode in SongGenderKey.
+        var keySignature: String? = nil
+        if let key = meta["SongKey"] as? String, !key.isEmpty {
+            if let gender = meta["SongGenderKey"] as? String, !gender.isEmpty {
+                keySignature = "\(key) \(gender.lowercased())"
+            } else {
+                keySignature = key
+            }
+        }
         var warnings: [String] = [
-            "Logic .logicx는 plist 메타데이터(템포·박자표·샘플레이트·트랙 수·Logic 버전), DisplayState의 트랙 이름, 번들 내 Media/ 파일 목록과 .mid 요약을 추출합니다. 바이너리 ProjectData의 플러그인·믹서·클립·MIDI 노트·오토메이션은 파싱하지 않습니다."
+            "Logic .logicx는 plist 메타데이터(템포·박자표·샘플레이트·트랙 수·키·Logic 버전), DisplayState의 트랙 이름, ProjectData의 트랙 이름·믹서 채널 스트립 이름, 번들 내 Media/ 파일 목록과 .mid 요약을 추출합니다. ProjectData의 플러그인·클립·MIDI 노트·오토메이션·마커는 파싱하지 않습니다."
         ]
 
         // DisplayState.plist is undocumented; best-effort extraction of track names.
@@ -521,6 +640,31 @@ public enum LogicProjectParser {
         let displayURL = alt.appendingPathComponent("DisplayState.plist")
         if let display = plistDict(at: displayURL) {
             names = extractTrackNames(from: display)
+        }
+
+        // v0.7: Logic Pro 13 no longer stores track names in DisplayState.plist — they live in the
+        // binary ProjectData (qeSM sequence name at record+0x34, classId 0x17). Read-only best effort.
+        let projectDataURL = alt.appendingPathComponent("ProjectData")
+        var projectSummary: LogicProjectDataSummary? = nil
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: projectDataURL.path),
+           let size = attrs[.size] as? NSNumber, size.intValue <= LogicProjectDataParser.maxFileBytes,
+           let data = try? Data(contentsOf: projectDataURL, options: .mappedIfSafe) {
+            projectSummary = LogicProjectDataParser.parse(data: data)
+            if let summary = projectSummary {
+                if !summary.formatValid {
+                    warnings.append("ProjectData 레코드 구조가 예상과 달라 일부만 해석했습니다(\(summary.recordCount)개 레코드).")
+                }
+                if names.isEmpty && !summary.trackNames.isEmpty {
+                    names = summary.trackNames
+                    if trackCount > 0 && trackCount != names.count {
+                        warnings.append("MetaData.plist NumberOfTracks=\(trackCount)와 ProjectData에서 찾은 트랙 이름 수=\(names.count)가 다릅니다 — 이름 목록을 우선 사용합니다.")
+                    }
+                }
+            } else {
+                warnings.append("ProjectData 형식을 해석하지 못했습니다(손상되었거나 새 버전 형식).")
+            }
+        } else if FileManager.default.fileExists(atPath: projectDataURL.path) {
+            warnings.append("ProjectData가 너무 커서(>\(LogicProjectDataParser.maxFileBytes) B) 읽지 않았습니다.")
         }
         let total = max(trackCount, names.count)
         var tracks: [DAWTrack] = []
@@ -550,7 +694,7 @@ public enum LogicProjectParser {
             ))
         }
         if trackCount > 0 && names.isEmpty {
-            warnings.append("DisplayState.plist에서 트랙 이름을 찾지 못해 1..\(trackCount) 자리 표시 이름을 사용합니다.")
+            warnings.append("DisplayState.plist/ProjectData에서 트랙 이름을 찾지 못해 1..\(trackCount) 자리 표시 이름을 사용합니다.")
         }
         let projectName = bundle.deletingPathExtension().lastPathComponent
         let mediaScan = LogicMediaScanner.scan(bundle: bundle)
@@ -581,7 +725,9 @@ public enum LogicProjectParser {
             warnings: allWarnings,
             mediaFiles: mediaScan.files,
             mediaFilesTruncated: mediaScan.truncated,
-            bundledMidi: mediaScan.midi
+            bundledMidi: mediaScan.midi,
+            keySignature: keySignature,
+            mixerStrips: (projectSummary?.channelStripNames.isEmpty == false) ? projectSummary?.channelStripNames : nil
         )
     }
 
@@ -658,10 +804,12 @@ public final class LogicAdapter {
                         "logic_process_running": processInfo.running,
                         "logic_process_ids": processInfo.processIdentifiers.map { Int($0) },
                         "open_logicx_paths": processInfo.openProjectPaths,
-                        "extracted": ["tempo", "time_signature", "sample_rate", "track_count", "track_names", "logic_version", "media_files", "bundled_midi"],
+                        "extracted": ["tempo", "time_signature", "sample_rate", "track_count", "track_names", "key_signature", "mixer_strips", "logic_version", "media_files", "bundled_midi"],
                         "media_file_count": session.mediaFiles?.count ?? 0,
                         "bundled_midi_count": session.bundledMidi?.count ?? 0,
-                        "not_extracted": ["ProjectData: plugins", "mixer", "clips", "midi_notes", "automation", "playhead"]
+                        "key_signature": session.keySignature ?? NSNull(),
+                        "mixer_strip_count": session.mixerStrips?.count ?? 0,
+                        "not_extracted": ["ProjectData: plugins", "clips", "midi_notes", "automation", "markers", "playhead"]
                     ]
                     let probe = DAWAdapterProbe(
                         id: "logic",

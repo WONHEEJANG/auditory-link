@@ -211,12 +211,14 @@ public final class AuditoryLinkServer {
                 return jsonResponse(200, try handleSpectrogram(req, requestId: requestId, recipient: recipient), requestId)
             case ("POST", "/v1/analyze"):
                 return jsonResponse(200, try handleAnalyze(req, requestId: requestId, recipient: recipient), requestId)
+            case ("POST", "/v1/compare"):
+                return jsonResponse(200, try handleCompare(req, requestId: requestId, recipient: recipient), requestId)
             case ("POST", "/v1/stop"):
                 return jsonResponse(200, handleStop(requestId: requestId, recipient: recipient), requestId)
             case ("POST", "/v1/consent/respond"):
                 return try handleConsentRespond(req, requestId: requestId)
             default:
-                let knownPaths = ["/v1/capabilities", "/v1/session", "/v1/track", "/v1/midi", "/v1/measure", "/v1/audio", "/v1/spectrogram", "/v1/analyze", "/v1/stop", "/v1/consent/respond"]
+                let knownPaths = ["/v1/capabilities", "/v1/session", "/v1/track", "/v1/midi", "/v1/measure", "/v1/audio", "/v1/spectrogram", "/v1/analyze", "/v1/compare", "/v1/stop", "/v1/consent/respond"]
                 if knownPaths.contains(req.path) {
                     throw ALError(.badRequest, "이 경로는 \(req.method) 메서드를 지원하지 않습니다.")
                 }
@@ -361,6 +363,14 @@ public final class AuditoryLinkServer {
                 "loudness_standard": "ITU-R BS.1770-4",
                 "fft_size": MixAnalyzer.fftSize,
                 "bands": MixAnalyzer.bands.map { ["id": $0.id, "hz_low": $0.hzLow, "hz_high": $0.hzHigh] as [String: Any] }
+            ] as [String: Any],
+            "comparison": [
+                "supported": true,
+                "tool": "compare_ranges",
+                "requires_approval": false,
+                "requires_ranges": ["range_id_a", "range_id_b"],
+                "metrics": ["loudness", "levels", "stereo", "spectrum", "flags"],
+                "delta": "b - a (candidate minus reference)"
             ] as [String: Any],
             "session_adapter": dawManager.capabilitiesJSON(),
             "client": [
@@ -806,6 +816,59 @@ public final class AuditoryLinkServer {
             "snapshot_id": record.snapshotId
         ]
         for (key, value) in analysis { obj[key] = value }
+        return obj
+    }
+
+    private func handleCompare(_ req: HTTPRequest, requestId: String, recipient: String) throws -> [String: Any] {
+        let body = try parseBody(req.body)
+        guard let sessionId = body["session_id"] as? String, !sessionId.isEmpty else {
+            throw ALError(.badRequest, "session_id가 필요합니다.")
+        }
+        guard let rangeA = body["range_id_a"] as? String, !rangeA.isEmpty else {
+            throw ALError(.badRequest, "range_id_a가 필요합니다. 먼저 measure_range로 구간 A(기준)를 만드세요.")
+        }
+        guard let rangeB = body["range_id_b"] as? String, !rangeB.isEmpty else {
+            throw ALError(.badRequest, "range_id_b가 필요합니다. 먼저 measure_range로 구간 B(비교 대상)를 만드세요.")
+        }
+        let recA: RangeRecord
+        let recB: RangeRecord
+        do {
+            recA = try engine.validateRange(sessionId: sessionId, rangeId: rangeA, recipient: recipient)
+            recB = try engine.validateRange(sessionId: sessionId, rangeId: rangeB, recipient: recipient)
+        } catch let error as ALError {
+            audit.log(event: "request", tool: "compare_ranges", recipient: recipient, requestId: requestId, result: "error", reason: "stale_range", errorCode: error.code.rawValue)
+            throw error
+        }
+        guard let dataA = engine.readRange(record: recA) else {
+            throw ALError(.staleRange, "구간 A 오디오가 더 이상 버퍼에 없습니다. 새로 측정하세요.", details: ["reason": "range_unavailable", "range_id_a": rangeA])
+        }
+        guard let dataB = engine.readRange(record: recB) else {
+            throw ALError(.staleRange, "구간 B 오디오가 더 이상 버퍼에 없습니다. 새로 측정하세요.", details: ["reason": "range_unavailable", "range_id_b": rangeB])
+        }
+        let analysisA = MixAnalyzer.analyze(left: dataA.left, right: dataA.right, sampleRate: ALSampleRate, durationMs: recA.durationMs)
+        let analysisB = MixAnalyzer.analyze(left: dataB.left, right: dataB.right, sampleRate: ALSampleRate, durationMs: recB.durationMs)
+        let comparison = MixAnalyzer.compare(a: analysisA, b: analysisB)
+        audit.log(event: "request", tool: "compare_ranges", recipient: recipient, requestId: requestId, durationMs: recA.durationMs, result: "ok")
+        var obj: [String: Any] = [
+            "version": ALVersion,
+            "request_id": requestId,
+            "session_id": sessionId,
+            "requires_approval": false,
+            "range_a": [
+                "range_id": rangeA,
+                "duration_ms": recA.durationMs,
+                "pass_id": recA.passId,
+                "snapshot_id": recA.snapshotId
+            ] as [String: Any],
+            "range_b": [
+                "range_id": rangeB,
+                "duration_ms": recB.durationMs,
+                "pass_id": recB.passId,
+                "snapshot_id": recB.snapshotId
+            ] as [String: Any],
+            "note": "A=기준(reference), B=비교 대상(candidate). 모든 delta는 B − A입니다. 파생 측정이라 원음 승인이 필요 없습니다."
+        ]
+        for (key, value) in comparison { obj[key] = value }
         return obj
     }
 

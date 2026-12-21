@@ -442,3 +442,115 @@ final class LogicMediaV05Tests: XCTestCase {
         XCTAssertEqual(session.bundledMidi?.count, 0)
     }
 }
+
+// MARK: - v0.7 Logic ProjectData context (track names, key signature, mixer strips)
+
+private func logicProjectDataRecord(tag: String, classId: UInt16, payload: [UInt8]) -> [UInt8] {
+    // `tag` is the readable tag (e.g. "MSeq"); the file stores its 4 bytes reversed.
+    var rec = [UInt8](repeating: 0, count: 0x24)
+    let tagBytes = Array(tag.utf8.reversed())
+    for i in 0..<4 where i < tagBytes.count { rec[i] = tagBytes[i] }
+    rec[4] = 1
+    rec[6] = UInt8(classId & 0xFF)
+    rec[7] = UInt8((classId >> 8) & 0xFF)
+    let n = UInt32(payload.count)
+    rec[0x1C] = UInt8(n & 0xFF)
+    rec[0x1D] = UInt8((n >> 8) & 0xFF)
+    rec[0x1E] = UInt8((n >> 16) & 0xFF)
+    rec[0x1F] = UInt8((n >> 24) & 0xFF)
+    return rec + payload
+}
+
+private func logicProjectDataFile(_ records: [[UInt8]]) -> Data {
+    var body: [UInt8] = []
+    for r in records { body.append(contentsOf: r) }
+    let total = 24 + body.count
+    var bytes: [UInt8] = [0x23, 0x47, 0xC0, 0xAB, 0xCF, 0x09, 0x03, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01, 0x00, 0x08, 0x00, 0, 0, 0, 0, 0, 0, 0, 0]
+    bytes[0x10] = UInt8(total & 0xFF)
+    bytes[0x11] = UInt8((total >> 8) & 0xFF)
+    bytes[0x12] = UInt8((total >> 16) & 0xFF)
+    bytes[0x13] = UInt8((total >> 24) & 0xFF)
+    return Data(bytes + body)
+}
+
+private func logicMSeqPayload(name: String) -> [UInt8] {
+    let nameBytes = Array(name.utf8)
+    var payload = [UInt8](repeating: 0, count: 0x20 + nameBytes.count + 2)
+    // u16 name length at record+0x34 → payload offset 0x10
+    payload[0x10] = UInt8(nameBytes.count & 0xFF)
+    payload[0x11] = UInt8((nameBytes.count >> 8) & 0xFF)
+    for (i, b) in nameBytes.enumerated() { payload[0x12 + i] = b }
+    return payload
+}
+
+private func logicAuCOPayload(stripName: String) -> [UInt8] {
+    let nameBytes = Array(stripName.utf8)
+    var payload = [UInt8](repeating: 0, count: 0x40 + nameBytes.count)
+    // NUL-terminated channel-strip name at record+0x61 → payload offset 0x3D
+    for (i, b) in nameBytes.enumerated() { payload[0x3D + i] = b }
+    return payload
+}
+
+final class LogicProjectDataTests: XCTestCase {
+    func testParserExtractsTrackNamesAndFiltersContainers() {
+        let data = logicProjectDataFile([
+            logicProjectDataRecord(tag: "gnoS", classId: 0, payload: [0]),
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Track Automation Root Folder")),
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Global Harmonies")),
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Smoked organ")),
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "오토 메이션")),
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Celesta")),
+            logicProjectDataRecord(tag: "MSeq", classId: 0x01, payload: logicMSeqPayload(name: "무제")),
+            logicProjectDataRecord(tag: "AuCO", classId: 0, payload: logicAuCOPayload(stripName: "Audio 1")),
+            logicProjectDataRecord(tag: "AuCO", classId: 0, payload: logicAuCOPayload(stripName: "Aux 1")),
+            logicProjectDataRecord(tag: "AuCO", classId: 0, payload: logicAuCOPayload(stripName: "Audio 1")),
+        ])
+        let summary = LogicProjectDataParser.parse(data: data)
+        XCTAssertNotNil(summary)
+        XCTAssertEqual(summary?.trackNames, ["Smoked organ", "Celesta"])
+        XCTAssertEqual(summary?.channelStripNames, ["Audio 1", "Aux 1"])
+        XCTAssertEqual(summary?.recordCount, 10)
+        XCTAssertEqual(summary?.noteSequenceCount, 5)
+        XCTAssertEqual(summary?.formatValid, true)
+    }
+
+    func testParserRejectsBadMagic() {
+        let bad = Data([0x00, 0x01, 0x02, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        XCTAssertNil(LogicProjectDataParser.parse(data: bad))
+    }
+
+    func testParserMarksTruncatedDataInvalid() {
+        var data = logicProjectDataFile([
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Smoked organ")),
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Celesta")),
+        ])
+        data = data.prefix(data.count - 5)
+        let summary = LogicProjectDataParser.parse(data: data)
+        XCTAssertNotNil(summary)
+        XCTAssertEqual(summary?.formatValid, false)
+        XCTAssertEqual(summary?.trackNames, ["Smoked organ"])
+    }
+
+    func testLogicParserUsesProjectDataNamesKeyAndMixerStrips() throws {
+        let bundle = makeLogicFixture(trackNames: nil)
+        let alt = bundle.appendingPathComponent("Alternatives/000")
+        let data = logicProjectDataFile([
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Smoked organ")),
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "오토 메이션")),
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Upright bass")),
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Blue velvet")),
+            logicProjectDataRecord(tag: "AuCO", classId: 0, payload: logicAuCOPayload(stripName: "Audio 1")),
+            logicProjectDataRecord(tag: "AuCO", classId: 0, payload: logicAuCOPayload(stripName: "Aux 1")),
+        ])
+        try data.write(to: alt.appendingPathComponent("ProjectData"))
+        let session = try LogicProjectParser.parse(bundleURL: bundle)
+        XCTAssertEqual(session.tracks.count, 3)
+        XCTAssertEqual(session.tracks.map { $0.name }, ["Smoked organ", "Upright bass", "Blue velvet"])
+        XCTAssertEqual(session.keySignature, "C major")
+        XCTAssertEqual(session.mixerStrips, ["Audio 1", "Aux 1"])
+        XCTAssertTrue(session.warnings.contains { $0.contains("ProjectData") })
+        let json = session.dawJSONObject(detail: "summary", trackFilter: nil)
+        XCTAssertEqual(json["key_signature"] as? String, "C major")
+        XCTAssertEqual(json["mixer_strips"] as? [String], ["Audio 1", "Aux 1"])
+    }
+}

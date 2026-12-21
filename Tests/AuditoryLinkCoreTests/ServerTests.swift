@@ -31,7 +31,7 @@ final class ServerTests: XCTestCase {
 
         let ok = await httpCall(server: server, method: "GET", path: "/v1/capabilities", requestId: "req-test-42")
         XCTAssertEqual(ok.status, 200)
-        XCTAssertEqual(ok.json["version"] as? String, "0.6")
+        XCTAssertEqual(ok.json["version"] as? String, "0.7")
         XCTAssertEqual(ok.json["request_id"] as? String, "req-test-42")
 
         let unknown = await httpCall(server: server, method: "GET", path: "/v1/nope")
@@ -64,7 +64,7 @@ final class ServerTests: XCTestCase {
         let cap = await httpCall(server: server, method: "GET", path: "/v1/capabilities")
         XCTAssertEqual(cap.status, 200)
         let json = cap.json
-        XCTAssertEqual(json["version"] as? String, "0.6")
+        XCTAssertEqual(json["version"] as? String, "0.7")
         XCTAssertEqual(json["state"] as? String, "capturing")
         let capture = json["capture"] as? [String: Any] ?? [:]
         XCTAssertEqual(capture["active"] as? Bool, true)
@@ -183,7 +183,7 @@ final class ServerTests: XCTestCase {
         // 1) measure_range (500 ms → 2 windows)
         let measure = await httpCall(server: server, method: "POST", path: "/v1/measure", body: ["session_id": sid, "duration_ms": 500], requestId: "req-m1")
         XCTAssertEqual(measure.status, 200)
-        XCTAssertEqual(measure.json["version"] as? String, "0.6")
+        XCTAssertEqual(measure.json["version"] as? String, "0.7")
         XCTAssertEqual(measure.json["request_id"] as? String, "req-m1")
         XCTAssertEqual(measure.json["range_id"] as? String, "r1")
         XCTAssertEqual(measure.json["pass_id"] as? String, "p1")
@@ -346,7 +346,7 @@ final class ServerTests: XCTestCase {
         let analysis = await httpCall(server: server, method: "POST", path: "/v1/analyze", body: ["session_id": sid, "range_id": rangeId], requestId: "req-a2")
         XCTAssertEqual(analysis.status, 200, "error: \(analysis.json)")
         let json = analysis.json
-        XCTAssertEqual(json["version"] as? String, "0.6")
+        XCTAssertEqual(json["version"] as? String, "0.7")
         XCTAssertEqual(json["request_id"] as? String, "req-a2")
         XCTAssertEqual(json["range_id"] as? String, rangeId)
         XCTAssertEqual(json["session_id"] as? String, sid)
@@ -677,5 +677,104 @@ final class ServerTests: XCTestCase {
         let cap = await httpCall(server: server, method: "GET", path: "/v1/capabilities")
         let audio = cap.json["audio"] as? [String: Any] ?? [:]
         XCTAssertTrue(audio["approval_cooldown"] is NSNull)
+    }
+
+    // MARK: v0.7 compare_ranges
+
+    func testCompareRangesEndpointDeltaAndValidation() async throws {
+        let (server, clock, _) = try makeServer()
+        defer { server.stop() }
+        let sid = server.beginSession(source: systemSource())
+        // Range A: 1000 Hz, L 1.0 / R 0.5
+        feedSine(engine: server.engine, seconds: 1.0, startAt: 0, frequency: 1000, leftAmp: 1.0, rightAmp: 0.5)
+        clock.now = 1.0
+        let measureA = await httpCall(server: server, method: "POST", path: "/v1/measure", body: ["session_id": sid, "duration_ms": 1000])
+        XCTAssertEqual(measureA.status, 200)
+        let rangeA = measureA.json["range_id"] as? String ?? ""
+        // Range B (same pass): 250 Hz, L 0.5 / R 0.5 — 6 dB quieter and balanced.
+        feedSine(engine: server.engine, seconds: 1.0, startAt: 1.0, frequency: 250, leftAmp: 0.5, rightAmp: 0.5)
+        clock.now = 2.0
+        let measureB = await httpCall(server: server, method: "POST", path: "/v1/measure", body: ["session_id": sid, "duration_ms": 1000])
+        XCTAssertEqual(measureB.status, 200)
+        let rangeB = measureB.json["range_id"] as? String ?? ""
+
+        let cmp = await httpCall(server: server, method: "POST", path: "/v1/compare", body: ["session_id": sid, "range_id_a": rangeA, "range_id_b": rangeB], requestId: "req-cmp")
+        XCTAssertEqual(cmp.status, 200, "error: \(cmp.json)")
+        let json = cmp.json
+        XCTAssertEqual(json["version"] as? String, "0.7")
+        XCTAssertEqual(json["request_id"] as? String, "req-cmp")
+        XCTAssertEqual(json["session_id"] as? String, sid)
+        XCTAssertEqual(json["requires_approval"] as? Bool, false)
+        let ra = json["range_a"] as? [String: Any] ?? [:]
+        let rb = json["range_b"] as? [String: Any] ?? [:]
+        XCTAssertEqual(ra["range_id"] as? String, rangeA)
+        XCTAssertEqual(rb["range_id"] as? String, rangeB)
+        XCTAssertEqual(ra["duration_ms"] as? Int, 1000)
+        XCTAssertNotNil(json["summary"] as? String)
+
+        let loud = json["loudness"] as? [String: Any] ?? [:]
+        let lufs = loud["integrated_lufs"] as? [String: Any] ?? [:]
+        let aL = (lufs["a"] as? NSNumber)?.doubleValue ?? 99
+        let bL = (lufs["b"] as? NSNumber)?.doubleValue ?? 99
+        XCTAssertEqual(aL, -2.04, accuracy: 0.4)
+        XCTAssertEqual(bL, -8.06, accuracy: 0.5)
+        XCTAssertEqual((lufs["delta"] as? NSNumber)?.doubleValue ?? 99, bL - aL, accuracy: 0.01)
+
+        let levels = json["levels"] as? [String: Any] ?? [:]
+        let peak = levels["peak_dbfs_max"] as? [String: Any] ?? [:]
+        XCTAssertEqual((peak["a"] as? NSNumber)?.doubleValue ?? 99, 0.0, accuracy: 0.2)
+        XCTAssertEqual((peak["b"] as? NSNumber)?.doubleValue ?? 99, -6.02, accuracy: 0.2)
+        XCTAssertEqual((peak["delta"] as? NSNumber)?.doubleValue ?? 99, -6.02, accuracy: 0.2)
+        let headroom = levels["headroom_db"] as? [String: Any] ?? [:]
+        XCTAssertEqual((headroom["delta"] as? NSNumber)?.doubleValue ?? 99, 6.02, accuracy: 0.2)
+
+        let stereo = json["stereo"] as? [String: Any] ?? [:]
+        let corr = stereo["phase_correlation"] as? [String: Any] ?? [:]
+        XCTAssertEqual((corr["a"] as? NSNumber)?.doubleValue ?? 9, 1.0, accuracy: 0.01)
+        XCTAssertEqual((corr["delta"] as? NSNumber)?.doubleValue ?? 99, 0.0, accuracy: 0.01)
+        let bal = stereo["stereo_balance_db"] as? [String: Any] ?? [:]
+        XCTAssertEqual((bal["a"] as? NSNumber)?.doubleValue ?? 99, 6.02, accuracy: 0.2)
+        XCTAssertEqual((bal["b"] as? NSNumber)?.doubleValue ?? 99, 0.0, accuracy: 0.2)
+        XCTAssertEqual((bal["delta"] as? NSNumber)?.doubleValue ?? 99, -6.02, accuracy: 0.2)
+
+        let spectrum = json["spectrum"] as? [String: Any] ?? [:]
+        let bands = spectrum["bands"] as? [[String: Any]] ?? []
+        XCTAssertEqual(bands.count, 8)
+        XCTAssertEqual(bands[3]["id"] as? String, "mid")
+        let share = bands[3]["share_pct"] as? [String: Any] ?? [:]
+        XCTAssertGreaterThan((share["a"] as? NSNumber)?.doubleValue ?? 0, 50.0)
+        XCTAssertNotNil(share["delta"] as? NSNumber)
+        let dom = spectrum["dominant_band"] as? [String: Any] ?? [:]
+        XCTAssertEqual(dom["a"] as? String, "mid")
+        XCTAssertEqual(dom["changed"] as? Bool, true)
+
+        let flags = json["flags"] as? [String: Any] ?? [:]
+        XCTAssertTrue((flags["a"] as? [String] ?? []).contains("clipping_detected"))
+        XCTAssertFalse((flags["b"] as? [String] ?? []).contains("clipping_detected"))
+        XCTAssertTrue((flags["removed"] as? [String] ?? []).contains("clipping_detected"))
+
+        let auditEntries = server.audit.readEntries().filter { ($0["tool"] as? String) == "compare_ranges" }
+        XCTAssertEqual(auditEntries.count, 1)
+        XCTAssertEqual(auditEntries.first?["result"] as? String, "ok")
+
+        // Validation: missing/unknown/mismatched ranges.
+        let missing = await httpCall(server: server, method: "POST", path: "/v1/compare", body: ["session_id": sid, "range_id_a": rangeA])
+        XCTAssertEqual(missing.status, 400)
+        XCTAssertEqual(errorCode(missing.json), "BAD_REQUEST")
+        let missingA = await httpCall(server: server, method: "POST", path: "/v1/compare", body: ["session_id": sid, "range_id_b": rangeB])
+        XCTAssertEqual(missingA.status, 400)
+        let stale = await httpCall(server: server, method: "POST", path: "/v1/compare", body: ["session_id": sid, "range_id_a": rangeA, "range_id_b": "r999"])
+        XCTAssertEqual(stale.status, 410)
+        XCTAssertEqual(errorCode(stale.json), "STALE_RANGE")
+        let other = await httpCall(server: server, method: "POST", path: "/v1/compare", body: ["session_id": sid, "range_id_a": rangeA, "range_id_b": rangeB], recipient: "bob")
+        XCTAssertEqual(other.status, 410)
+        XCTAssertEqual(errorCode(other.json), "STALE_RANGE")
+
+        // Capabilities advertise compare_ranges.
+        let cap = await httpCall(server: server, method: "GET", path: "/v1/capabilities")
+        let comparison = cap.json["comparison"] as? [String: Any] ?? [:]
+        XCTAssertEqual(comparison["supported"] as? Bool, true)
+        XCTAssertEqual(comparison["tool"] as? String, "compare_ranges")
+        XCTAssertEqual(comparison["requires_approval"] as? Bool, false)
     }
 }
