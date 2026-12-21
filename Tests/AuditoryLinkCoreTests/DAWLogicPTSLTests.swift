@@ -499,6 +499,8 @@ final class LogicProjectDataTests: XCTestCase {
             logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Global Harmonies")),
             logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Smoked organ")),
             logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "오토 메이션")),
+            // Logic Pro 13 writes container sequences with a leading marker (e.g. "*오토 메이션").
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "*오토 메이션")),
             logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Celesta")),
             logicProjectDataRecord(tag: "MSeq", classId: 0x01, payload: logicMSeqPayload(name: "무제")),
             logicProjectDataRecord(tag: "AuCO", classId: 0, payload: logicAuCOPayload(stripName: "Audio 1")),
@@ -509,8 +511,8 @@ final class LogicProjectDataTests: XCTestCase {
         XCTAssertNotNil(summary)
         XCTAssertEqual(summary?.trackNames, ["Smoked organ", "Celesta"])
         XCTAssertEqual(summary?.channelStripNames, ["Audio 1", "Aux 1"])
-        XCTAssertEqual(summary?.recordCount, 10)
-        XCTAssertEqual(summary?.noteSequenceCount, 5)
+        XCTAssertEqual(summary?.recordCount, 11)
+        XCTAssertEqual(summary?.noteSequenceCount, 6)
         XCTAssertEqual(summary?.formatValid, true)
     }
 

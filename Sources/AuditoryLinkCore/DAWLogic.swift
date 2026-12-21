@@ -476,7 +476,12 @@ public enum LogicProjectDataParser {
     ]
 
     static func normalizedKey(_ name: String) -> String {
-        return name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: " ", with: "")
+        // Logic Pro 13 prefixes container sequences with markers such as "*" (e.g. "*오토 메이션").
+        var s = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while let first = s.first, first == "*" || first == "•" || first == "-" {
+            s.removeFirst()
+        }
+        return s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: " ", with: "")
     }
 
     private static func u16(_ bytes: [UInt8], _ offset: Int) -> UInt16 {
