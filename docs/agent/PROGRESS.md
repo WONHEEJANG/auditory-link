@@ -6,4 +6,4 @@
 - v0.5.0 릴리스: 태그 `v0.5.0`→`edefac3`, 자산 `AuditoryLink-0.5.0-macOS.zip`(CI 아티팩트 50700232569, sha256 b99ce06d…), 릴리스 노트 게시.
 - v0.6 구현: `MixAnalyzer.swift`(levels/dynamics/stereo/loudness BS.1770-4/spectrum 8밴드/flags) + `handleAnalyze`·route `/v1/analyze`·capabilities `analysis` + MCP 툴 `analyze_range`(9개) + 버전 0.6/0.6.0 + ci_driver 검증. `MCPConfigSnippets` + 메뉴막대 "MCP 연결" 복사 섹션.
 - 테스트 1차 CI(50763593446): `Any(...)` 생성자 컴파일 오류 → `optAny` 헬퍼로 수정. 2차(50763916070): DAW E2E 툴 수 8→9, BS.1770 게이팅 기대값(전이 블록 포함 −0.46 LUFS) 수정. 3차(50764535044, `326fe68`) **success**: 141개 0 실패, E2E SELFTEST OK(analyze 값 검증 17건), 벤치 p50 4.06/p95 7.57 ms.
-- 다음: 온보딩 커밋(`5332f6a`) CI 확인 → main 머지 → 버전·문서 커밋 → v0.6.0 태그·릴리스.
+- 온보딩 커밋 CI(50765059931) success(144개 0 실패) → PR #3 머지(`137f40a`) → 문서 커밋 `db8241e` main CI 50765806745 success → 태그 `v0.6.0`·Release(자산 `AuditoryLink-0.6.0-macOS.zip` 1,550,337 B, sha256 8433859f…) 게시 완료.
