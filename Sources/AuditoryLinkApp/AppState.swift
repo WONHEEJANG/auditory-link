@@ -44,6 +44,9 @@ final class AppState: ObservableObject {
     @Published var policyMode: SharingPolicyMode = .approvalRequired
     @Published var approval: PendingApproval? = nil
     @Published var meterWindows: [WindowMetrics] = []
+    // v0.11 main window dashboard: recent peak + integrated LUFS (last ≤10 s).
+    @Published var recentPeakDbfs: Double? = nil
+    @Published var recentLufs: Double? = nil
     @Published var processChoices: [CoreAudioTapEngine.ProcessChoice] = []
     @Published var selectedProcessPID: Int32? = nil
     @Published var endpointText: String = ""
@@ -72,6 +75,7 @@ final class AppState: ObservableObject {
     private var syntheticWAVURL: URL?
     private let meterQueue = DispatchQueue(label: "com.wonheejang.auditorylink.meter")
     private var meterInFlight = false
+    private var meterTick = 0
 
     init() {
         self.homeDirectory = EndpointStore.defaultHomeDirectory()
@@ -230,6 +234,8 @@ final class AppState: ObservableObject {
         stateDetail = "수집 중지 · 버퍼와 대기 중인 승인 요청을 지웠습니다"
         bufferAvailableMs = 0
         meterWindows = []
+        recentPeakDbfs = nil
+        recentLufs = nil
         passId = "p0"
         transport = "idle"
     }
@@ -522,14 +528,21 @@ final class AppState: ObservableObject {
     private func refreshMeter() {
         guard let server = server, !meterInFlight else { return }
         meterInFlight = true
+        meterTick += 1
+        let wantLoudness = meterTick % 4 == 1 // LUFS over ≤10 s is heavier: refresh ~1×/s
         let engine = server.engine
         meterQueue.async { [weak self] in
             let windows = engine.meterWindows(maxCount: ALMaxMeasureWindows)
             let snap = engine.stateSnapshot()
+            let loudness = wantLoudness ? engine.recentLoudness() : nil
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.meterInFlight = false
                 self.meterWindows = windows
+                self.recentPeakDbfs = windows.compactMap { $0.maxPeakDbfs }.max()
+                if let loudness = loudness {
+                    self.recentLufs = loudness.integrated
+                }
                 self.bufferAvailableMs = snap.availableFrames / ALFramesPerMs
                 self.passId = snap.passId
                 self.sessionId = snap.sessionId

@@ -405,6 +405,19 @@ public final class SessionEngine {
         return ring.read(startAbsolute: record.startAbs, count: record.frameCount)
     }
 
+    /// v0.11 main-window dashboard: BS.1770-4 loudness of the most recent audio (up to `maxSeconds`).
+    /// Derived measurement only — reads the ring buffer, never exports raw audio.
+    public func recentLoudness(maxSeconds: Double = 10) -> MixAnalyzer.LoudnessResult {
+        lock.lock()
+        let count = min(ring.framesInBuffer, Int(maxSeconds * Double(ALSampleRate)))
+        let copy = count > 0 ? ring.readLast(count) : nil
+        lock.unlock()
+        guard let data = copy else {
+            return MixAnalyzer.LoudnessResult(integrated: nil, momentaryMax: nil, blockCount: 0, usedBlocks: 0)
+        }
+        return MixAnalyzer.computeLoudness(left: data.left, right: data.right, n: count)
+    }
+
     /// Level-meter data: up to `maxCount` 250 ms windows of the most recent audio in the buffer.
     public func meterWindows(maxCount: Int = ALMaxMeasureWindows) -> [WindowMetrics] {
         lock.lock()

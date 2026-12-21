@@ -4,6 +4,7 @@ import AuditoryLinkCore
 
 struct MenuBarView: View {
     @EnvironmentObject var app: AppState
+    @Environment(\.openWindow) private var openWindow
     @State private var copiedConfigLabel: String? = nil
 
     var body: some View {
@@ -459,6 +460,14 @@ struct MenuBarView: View {
                 .font(.system(size: 10, design: .monospaced))
                 .foregroundColor(.white.opacity(0.45))
             Spacer()
+            Button("메인 창 열기") {
+                openWindow(id: "main")
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundColor(.white.opacity(0.85))
+            .accessibilityIdentifier("open-main-window")
             Button("종료") { NSApp.terminate(nil) }
                 .buttonStyle(.plain)
                 .font(.system(size: 11))

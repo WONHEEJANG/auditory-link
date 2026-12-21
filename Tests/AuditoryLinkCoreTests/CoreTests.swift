@@ -206,6 +206,21 @@ final class SessionEngineTests: XCTestCase {
         XCTAssertEqual(longer.record.rangeId, "r2")
     }
 
+    func testRecentLoudnessForMainWindowDashboard() {
+        let clock = FakeClock()
+        let engine = SessionEngine(clock: { clock.now })
+        _ = engine.beginSession()
+        // Empty buffer: no loudness, no crash.
+        XCTAssertNil(engine.recentLoudness().integrated)
+        feedSine(engine: engine, seconds: 2.0, startAt: 0)
+        clock.now = 2.0
+        let loud = engine.recentLoudness()
+        // feedSine: L full-scale, R -6.02 dB sine → integrated LUFS near -2 (dual-mono FS = 0).
+        XCTAssertNotNil(loud.integrated)
+        XCTAssertEqual(loud.integrated ?? 99, -2.0, accuracy: 1.5)
+        XCTAssertNotNil(loud.momentaryMax)
+    }
+
     func testNotEnoughAudioReportsAvailableLength() {
         let clock = FakeClock()
         let engine = SessionEngine(clock: { clock.now })

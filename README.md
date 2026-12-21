@@ -1,9 +1,15 @@
-# Auditory Link v0.10
+# Auditory Link v0.11
 
-**한 번 켜면, 기존 AI가 DAW 소리와 세션 데이터를 받는다.** macOS 메뉴 막대 앱이 DAW에서 재생 중인 출력 소리를 최근 30초간 메모리에만 보관해 측정값·**믹스 진단**·스펙트로그램·(매회 승인된) 원음을 로컬 MCP로 전달하고, v0.4부터는 **REAPER·Ableton Live·Logic Pro·Pro Tools(PTSL) 프로젝트의 세션 전체 데이터**(템포·박자표·플레이헤드·선택·루프·마커/로케이터·마스터 버스·전체 트랙·라우팅·플러그인 체인/파라미터·센드·클립·MIDI 노트·오토메이션)를 에이전트에게 읽기 전용으로 제공합니다.
+**한 번 켜면, 기존 AI가 DAW 소리와 세션 데이터를 받는다.** macOS 앱(Dock·메인 창·메뉴 막대)이 DAW에서 재생 중인 출력 소리를 최근 30초간 메모리에만 보관해 측정값·**믹스 진단**·스펙트로그램·(매회 승인된) 원음을 로컬 MCP로 전달하고, v0.4부터는 **REAPER·Ableton Live·Logic Pro·Pro Tools(PTSL) 프로젝트의 세션 전체 데이터**(템포·박자표·플레이헤드·선택·루프·마커/로케이터·마스터 버스·전체 트랙·라우팅·플러그인 체인/파라미터·센드·클립·MIDI 노트·오토메이션)를 에이전트에게 읽기 전용으로 제공합니다.
 
-> 상태: **v0.10** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.10 변경점은 아래 [v0.10 변경점](#v010-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §17, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md). 최신 릴리스: [v0.9.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.9.0) · [v0.8.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.8.0) · [v0.7.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.7.0) · [v0.6.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.6.0) · [v0.5.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.5.0). (v0.10.0 릴리스는 맥북 실기 검증 후 배포 예정.)
+> 상태: **v0.11** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.10 변경점은 아래 [v0.10 변경점](#v010-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §17, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md). 최신 릴리스: [v0.9.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.9.0) · [v0.8.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.8.0) · [v0.7.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.7.0) · [v0.6.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.6.0) · [v0.5.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.5.0). (v0.10.0 릴리스는 맥북 실기 검증 후 배포 예정.)
 > 원 PRD: `Auditory Link PRD v1.0` → 변경점은 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md).
+
+## v0.11 변경점 (2026-12-21)
+
+- **프로그램답게: Dock 아이콘 + 메인 창** (`MainWindowView.swift`, `AuditoryLinkMenuBarApp.swift`, `scripts/make-app.sh`, `Assets/AppIcon.png`): 실행하면 메인 창이 뜨고 Dock에 아이콘이 보인다(`LSUIElement=false`, activation policy `.regular`, 앱 아이콘 `.icns` 생성). 메인 창을 닫아도 수집·MCP는 메뉴 막대에서 계속 돌고, 메뉴 막대 "메인 창 열기"나 Dock 클릭으로 다시 연다.
+- **메인 창 상태 대시보드**: 녹음 상태·버퍼 초·최근 피크 dBFS·최근 LUFS(최대 10초, BS.1770-4, `SessionEngine.recentLoudness`)·에이전트/수신처·승인 대기·시스템 오디오 녹음 권한 상태와 권한 확인·요청 버튼, 레벨 미터, DAW 맥락 한 줄, 중지/재개. 세부 설정(수신처 편집·MCP 연결·자가 진단)은 기존 메뉴 막대 그대로.
+- 프로토콜 `0.11`, MCP 서버 `0.11.0`, 앱 번들 `0.11.0`. MCP 툴 10개·오류 코드·안전 계약(원음 승인·30초 TTL·60초 쿨다운·fail-closed·0600)은 그대로.
 
 ## v0.10 변경점 (2026-12-21)
 
