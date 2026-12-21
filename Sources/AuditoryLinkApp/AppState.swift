@@ -59,6 +59,9 @@ final class AppState: ObservableObject {
     @Published var dawContext: DAWContext? = nil
     @Published var dawContextCopied: Bool = false
     @Published var showDawMarkers: Bool = false
+    // v0.10: clicked marker row copies its segment text (e.g. "Verse1 (16~48박 · 12.6~37.9초)").
+    @Published var markerCopiedIndex: Int? = nil
+    @Published var markerCopiedText: String? = nil
 
     let homeDirectory: URL
     var server: AuditoryLinkServer?
@@ -455,6 +458,8 @@ final class AppState: ObservableObject {
             )
         }
         dawContextCopied = false
+        markerCopiedIndex = nil
+        markerCopiedText = nil
         lines.append("수신처: 등록 \(recipientRegistry.registered.count)개 · \(recipientRegistry.requireRegistered ? "등록만 허용" : "모든 별칭 허용")")
         if let pending = approval {
             lines.append("원음 승인 대기: \(pending.request.recipient) · \(pending.remainingSeconds())초 남음")
@@ -479,6 +484,24 @@ final class AppState: ObservableObject {
         pb.clearContents()
         pb.setString(ctx.copyText, forType: .string)
         dawContextCopied = true
+    }
+
+    /// v0.10: copies a clicked marker's segment (this marker → next marker) to the clipboard and shows feedback.
+    func copyMarkerSegment(at index: Int) {
+        guard let ctx = dawContext, ctx.connected, index >= 0, index < ctx.markers.count else { return }
+        guard let text = DAWMarkerSegmentFormatter.copyText(markers: ctx.markers, index: index) else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        markerCopiedIndex = index
+        markerCopiedText = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+            guard let self = self else { return }
+            if self.markerCopiedIndex == index {
+                self.markerCopiedIndex = nil
+                self.markerCopiedText = nil
+            }
+        }
     }
 
     private func formatBpm(_ bpm: Double) -> String {

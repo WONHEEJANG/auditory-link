@@ -881,3 +881,164 @@ final class LogicProjectDataStructureV09Tests: XCTestCase {
         XCTAssertNotNil(activity["basis"] as? String)
     }
 }
+
+// MARK: - v0.10 cross-validation: tempo_map + time_signature_changes marker beats/seconds + marker segment copy format
+
+final class DAWMarkerSegmentCrossValidationV010Tests: XCTestCase {
+    private func num(_ any: Any?) -> Double? {
+        if let n = any as? NSNumber { return n.doubleValue }
+        if let d = any as? Double { return d }
+        return nil
+    }
+
+    /// Independent piecewise-constant tempo integration used to cross-check DAWLogic / DAWTempoMap output.
+    private func referenceSeconds(beats: Double, changes: [(beat: Double, bpm: Double)], initialBpm: Double) -> Double {
+        var t = 0.0
+        var prevBeat = 0.0
+        var prevBpm = initialBpm
+        for change in changes.sorted(by: { $0.beat < $1.beat }) {
+            if beats <= change.beat {
+                return t + (beats - prevBeat) * 60.0 / prevBpm
+            }
+            t += (change.beat - prevBeat) * 60.0 / prevBpm
+            prevBeat = change.beat
+            prevBpm = change.bpm
+        }
+        return t + (beats - prevBeat) * 60.0 / prevBpm
+    }
+
+    func testMarkerBeatsAndSecondsWithTempoAndTimeSignatureChangesCrossValidate() throws {
+        let bundle = makeLogicFixture(trackNames: nil) // MetaData: 110 BPM, 3/4 — tick-0 tempo event overrides BPM.
+        let alt = bundle.appendingPathComponent("Alternatives/000")
+        // Markers: tick 0, 5760 (beat 6), 15360 (beat 16), 23040 (beat 24), 38400 (beat 40).
+        // Tempo: 120 BPM at tick 0, 60 BPM at tick 7680 (beat 8), 90 BPM at tick 15360 (beat 16).
+        // Time signatures: 4/4 header, 3/4 at beat 8, 6/8 at beat 16, 5/4 at beat 24.
+        let data = logicProjectDataFile([
+            logicProjectDataRecord(tag: "MSeq", classId: 0x17, payload: logicMSeqPayload(name: "Smoked organ"), idx: 1024),
+            logicProjectDataRecord(tag: "EvSq", classId: 0x16, payload: logicMarkerSequencePayload([
+                logicMarkerEvent(tick: 0, link: 4),
+                logicMarkerEvent(tick: 5760, link: 5),
+                logicMarkerEvent(tick: 15360, link: 6),
+                logicMarkerEvent(tick: 23040, link: 7),
+                logicMarkerEvent(tick: 38400, link: 8)
+            ])),
+            logicProjectDataRecord(tag: "EvSq", classId: 0x03, payload: logicTempoSequencePayload([
+                logicTempoEvent(tick: 0, bpm: 120.0),
+                logicTempoEvent(tick: 7680, bpm: 60.0),
+                logicTempoEvent(tick: 15360, bpm: 90.0)
+            ])),
+            logicProjectDataRecord(tag: "EvSq", classId: 0x01, payload: logicTimeSignatureSequencePayload(first: (4, 2), changes: [
+                (tick: 7680, numerator: 3, denomExp: 2),
+                (tick: 15360, numerator: 6, denomExp: 3),
+                (tick: 23040, numerator: 5, denomExp: 2)
+            ])),
+            logicProjectDataRecord(tag: "EvSq", classId: 0x17, payload: logicNoteSequencePayload([
+                logicNoteEvent(tick: 0, pitch: 60),
+                logicNoteEvent(tick: 5760, pitch: 62),
+                logicNoteEvent(tick: 15360, pitch: 64),
+                logicNoteEvent(tick: 23040, pitch: 65),
+                logicNoteEvent(tick: 38400, pitch: 67)
+            ]), idx: 1024),
+            logicTxSqRecord(link: 4, rtf: logicMarkerRTF("Intro")),
+            logicTxSqRecord(link: 5, rtf: logicMarkerRTF("Verse1")),
+            logicTxSqRecord(link: 6, rtf: logicMarkerRTF("Chorus")),
+            logicTxSqRecord(link: 7, rtf: logicMarkerRTF("Bridge")),
+            logicTxSqRecord(link: 8, rtf: logicMarkerRTF("Outro"))
+        ])
+        try data.write(to: alt.appendingPathComponent("ProjectData"))
+        let session = try LogicProjectParser.parse(bundleURL: bundle)
+
+        // Tempo map: (0 s, beat 0, 120) → (4 s, beat 8, 60) → (12 s, beat 16, 90)
+        XCTAssertEqual(session.tempoMap.count, 3)
+        XCTAssertEqual(session.tempoMap[0].bpm, 120.0, accuracy: 0.001)
+        XCTAssertEqual(session.tempoMap[1].beat, 8.0, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[1].timeSeconds, 4.0, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[2].beat, 16.0, accuracy: 0.0001)
+        XCTAssertEqual(session.tempoMap[2].timeSeconds, 12.0, accuracy: 0.0001)
+
+        // Time-signature changes share the same tick/beat and tempo-map seconds conversion.
+        XCTAssertEqual(session.timeSignatureChanges.count, 3)
+        XCTAssertEqual(session.timeSignatureChanges.map { $0.numerator }, [3, 6, 5])
+        XCTAssertEqual(session.timeSignatureChanges.map { $0.denominator }, [4, 8, 4])
+        XCTAssertEqual(session.timeSignatureChanges[0].beat, 8.0, accuracy: 0.0001)
+        XCTAssertEqual(session.timeSignatureChanges[0].timeSeconds ?? -1, 4.0, accuracy: 0.0001)
+        XCTAssertEqual(session.timeSignatureChanges[1].beat, 16.0, accuracy: 0.0001)
+        XCTAssertEqual(session.timeSignatureChanges[1].timeSeconds ?? -1, 12.0, accuracy: 0.0001)
+        XCTAssertEqual(session.timeSignatureChanges[2].beat, 24.0, accuracy: 0.0001)
+        XCTAssertEqual(session.timeSignatureChanges[2].timeSeconds ?? -1, 52.0 / 3.0, accuracy: 0.001)
+
+        // Markers: beats = tick / 960; seconds = piecewise tempo integration, cross-checked against an independent reference.
+        // A time signature change (e.g. 6/8) changes bar grouping, not the 960-ticks-per-quarter beat grid.
+        let changes: [(beat: Double, bpm: Double)] = [(8.0, 60.0), (16.0, 90.0)]
+        let expectedBeats = [0.0, 6.0, 16.0, 24.0, 40.0]
+        let expectedSeconds = [0.0, 3.0, 12.0, 52.0 / 3.0, 28.0]
+        XCTAssertEqual(session.markers.count, 5)
+        XCTAssertEqual(session.markers.map { $0.name }, ["Intro", "Verse1", "Chorus", "Bridge", "Outro"])
+        for (i, marker) in session.markers.enumerated() {
+            XCTAssertEqual(marker.positionBeats ?? -1, expectedBeats[i], accuracy: 0.0001, "marker \(i) beat")
+            XCTAssertEqual(marker.positionSeconds ?? -1, expectedSeconds[i], accuracy: 0.001, "marker \(i) seconds")
+            XCTAssertEqual(marker.positionSeconds ?? -1, referenceSeconds(beats: expectedBeats[i], changes: changes, initialBpm: 120.0), accuracy: 0.001, "marker \(i) reference")
+            XCTAssertEqual(session.seconds(fromBeats: expectedBeats[i]) ?? -1, expectedSeconds[i], accuracy: 0.001)
+            XCTAssertEqual(session.beats(fromSeconds: expectedSeconds[i]) ?? -1, expectedBeats[i], accuracy: 0.001)
+        }
+        let map = DAWTempoMap(points: session.tempoMap)
+        XCTAssertEqual(map.seconds(fromBeats: 24.0), 52.0 / 3.0, accuracy: 0.001)
+        XCTAssertEqual(map.beats(fromSeconds: 28.0), 40.0, accuracy: 0.001)
+        XCTAssertEqual(map.seconds(fromBeats: 12.0), 8.0, accuracy: 0.001) // 4 s + 4 beats at 60 BPM
+
+        // Marker sections (marker tick → next marker tick) carry the same conversions.
+        let sections = session.markerSectionActivity ?? []
+        XCTAssertEqual(sections.count, 5)
+        XCTAssertEqual(sections[1].startBeat, 6.0, accuracy: 0.0001)
+        XCTAssertEqual(sections[1].endBeat ?? -1, 16.0, accuracy: 0.0001)
+        XCTAssertEqual(sections[1].startSeconds ?? -1, 3.0, accuracy: 0.001)
+        XCTAssertEqual(sections[1].endSeconds ?? -1, 12.0, accuracy: 0.001)
+        XCTAssertNil(sections[4].endBeat)
+        XCTAssertNil(sections[4].endSeconds)
+
+        // JSON output round-trips the same numbers (seconds rounded to 4 decimals).
+        let json = session.dawJSONObject(detail: "summary", trackFilter: nil)
+        let markersJSON = json["markers"] as? [[String: Any]] ?? []
+        XCTAssertEqual(markersJSON.count, 5)
+        XCTAssertEqual(num(markersJSON[3]["position_seconds"]) ?? -1, 17.3333, accuracy: 0.001)
+        let tsJSON = json["time_signature_changes"] as? [[String: Any]] ?? []
+        XCTAssertEqual(tsJSON.count, 3)
+        XCTAssertEqual(tsJSON[2]["numerator"] as? Int, 5)
+        XCTAssertEqual(num(tsJSON[2]["time_seconds"]) ?? -1, 17.3333, accuracy: 0.001)
+
+        // Menu-bar marker copy text is built from the same markers.
+        XCTAssertEqual(DAWMarkerSegmentFormatter.copyText(markers: session.markers, index: 1), "Verse1 (6~16박 · 3.0~12.0초)")
+        XCTAssertEqual(DAWMarkerSegmentFormatter.copyText(markers: session.markers, index: 3), "Bridge (24~40박 · 17.3~28.0초)")
+        XCTAssertEqual(DAWMarkerSegmentFormatter.copyText(markers: session.markers, index: 4), "Outro (40박 · 28.0초)")
+    }
+
+    func testMarkerSegmentFormatterHandlesRegionEndsMissingSecondsAndEmptyNames() {
+        let markers = [
+            DAWMarker(id: "m1", name: "Intro", kind: "marker", positionBeats: 0, positionSeconds: 0),
+            DAWMarker(id: "m2", name: "Verse1", kind: "marker", positionBeats: 16, positionSeconds: 12.6316),
+            DAWMarker(id: "m3", name: "Pull1", kind: "marker", positionBeats: 48, positionSeconds: 37.8947),
+            DAWMarker(id: "m4", name: "  ", kind: "marker", positionBeats: 64, positionSeconds: 50.5263),
+            DAWMarker(id: "m5", name: "Foam1", kind: "marker", positionBeats: 176, positionSeconds: 138.9474)
+        ]
+        XCTAssertEqual(DAWMarkerSegmentFormatter.copyText(markers: markers, index: 0), "Intro (0~16박 · 0.0~12.6초)")
+        XCTAssertEqual(DAWMarkerSegmentFormatter.copyText(markers: markers, index: 1), "Verse1 (16~48박 · 12.6~37.9초)")
+        XCTAssertEqual(DAWMarkerSegmentFormatter.copyText(markers: markers, index: 2), "Pull1 (48~64박 · 37.9~50.5초)")
+        XCTAssertEqual(DAWMarkerSegmentFormatter.copyText(markers: markers, index: 3), "Marker (64~176박 · 50.5~138.9초)")
+        XCTAssertEqual(DAWMarkerSegmentFormatter.copyText(markers: markers, index: 4), "Foam1 (176박 · 138.9초)")
+        XCTAssertNil(DAWMarkerSegmentFormatter.copyText(markers: markers, index: 5))
+        XCTAssertNil(DAWMarkerSegmentFormatter.copyText(markers: markers, index: -1))
+        XCTAssertEqual(DAWMarkerSegmentFormatter.copyTexts(markers: markers).count, 5)
+
+        // A region with its own end uses that end instead of the next marker.
+        let region = DAWMarker(id: "r1", name: "Chorus", kind: "region", positionBeats: 16, positionSeconds: 12.0, endBeats: 40, endSeconds: 30.0)
+        XCTAssertEqual(DAWMarkerSegmentFormatter.copyText(marker: region), "Chorus (16~40박 · 12.0~30.0초)")
+
+        // Beats only / seconds only / neither.
+        let beatsOnly = DAWMarker(id: "b1", name: "A", kind: "marker", positionBeats: 8)
+        XCTAssertEqual(DAWMarkerSegmentFormatter.copyText(marker: beatsOnly, endBeats: 16), "A (8~16박)")
+        let secondsOnly = DAWMarker(id: "s1", name: "B", kind: "marker", positionSeconds: 1.26)
+        XCTAssertEqual(DAWMarkerSegmentFormatter.copyText(marker: secondsOnly, endSeconds: 2.5), "B (1.3~2.5초)")
+        let bare = DAWMarker(id: "x1", name: "Solo", kind: "marker")
+        XCTAssertEqual(DAWMarkerSegmentFormatter.copyText(marker: bare), "Solo")
+    }
+}

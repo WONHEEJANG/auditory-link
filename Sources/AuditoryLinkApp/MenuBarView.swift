@@ -162,23 +162,49 @@ struct MenuBarView: View {
                     }
                 }
                 if app.showDawMarkers {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 2) {
-                            ForEach(ctx.markers, id: \.id) { marker in
-                                HStack(spacing: 6) {
-                                    Text(marker.name)
-                                        .font(.system(size: 10.5))
-                                        .foregroundColor(.white.opacity(0.85))
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Text(markerPositionText(marker))
-                                        .font(.system(size: 10, design: .monospaced))
-                                        .foregroundColor(.white.opacity(0.5))
+                    VStack(alignment: .leading, spacing: 3) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(ctx.markers.indices, id: \.self) { index in
+                                    let marker = ctx.markers[index]
+                                    Button(action: { app.copyMarkerSegment(at: index) }) {
+                                        HStack(spacing: 6) {
+                                            Text(marker.name)
+                                                .font(.system(size: 10.5))
+                                                .foregroundColor(.white.opacity(0.85))
+                                                .lineLimit(1)
+                                            Spacer()
+                                            if app.markerCopiedIndex == index {
+                                                Text("복사됨")
+                                                    .font(.system(size: 9.5, weight: .semibold))
+                                                    .foregroundColor(Color(red: 0.45, green: 0.92, blue: 0.62))
+                                            }
+                                            Text(markerPositionText(marker))
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundColor(.white.opacity(0.5))
+                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("클릭하면 구간 정보를 클립보드에 복사합니다")
+                                    .accessibilityIdentifier("daw-marker-row-\(index)")
                                 }
                             }
                         }
+                        .frame(height: 92)
+                        if let copied = app.markerCopiedText {
+                            Text("복사됨: \(copied)")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundColor(Color(red: 0.45, green: 0.92, blue: 0.62))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .accessibilityIdentifier("daw-marker-copied")
+                        } else {
+                            Text("마커 행을 클릭하면 구간 정보가 클립보드에 복사됩니다")
+                                .font(.system(size: 9.5))
+                                .foregroundColor(.white.opacity(0.4))
+                        }
                     }
-                    .frame(height: 92)
                 }
             } else {
                 Text(app.dawContext?.summaryLine ?? "DAW 미연결 · 오디오 출력 별칭(Main Mix)만 제공")

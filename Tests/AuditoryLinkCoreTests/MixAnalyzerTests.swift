@@ -493,4 +493,160 @@ final class MixAnalyzerTests: XCTestCase {
         XCTAssertTrue((target["flags"] as? [String] ?? []).isEmpty)
         XCTAssertTrue((target["summary"] as? String ?? "").contains("all measured metrics within target ranges"))
     }
+
+    // MARK: - v0.10 target convergence (compare_ranges + target_genre) and actionable_hints
+
+    private func syntheticTargetAnalysis(low: Double, lowMid: Double, mid: Double, high: Double, air: Double, lufs: Double, crest: Double) -> [String: Any] {
+        let tilt = 10.0 * log10((high + air) / low)
+        return [
+            "tone_balance": [
+                "low_share_pct": low, "low_mid_share_pct": lowMid, "mid_share_pct": mid,
+                "high_share_pct": high, "air_share_pct": air, "tilt_db": tilt
+            ] as [String: Any],
+            "loudness": ["integrated_lufs": lufs] as [String: Any],
+            "levels": [
+                "crest_factor_db": crest, "headroom_db": 3.0, "clipped_samples": 0,
+                "peak_dbfs": ["max": -3.0] as [String: Any]
+            ] as [String: Any],
+            "stereo": [
+                "phase_correlation": 0.8, "mono_sum_loss_db": -0.5,
+                "stereo_balance_db": 0.0, "side_mid_ratio_db": -9.0
+            ] as [String: Any],
+            "flags": [String]()
+        ] as [String: Any]
+    }
+
+    func testTargetConvergenceJudgesImprovedAndRegressedMetricsDeterministically() {
+        let pop = MixAnalyzer.resolveTargetProfile("pop")!
+        // A: every metric out of range. B: closer — low 33 (+3 above 30) and mid 36 (+4 above 32) stay above pop range.
+        // C: low / loudness / tilt pushed further past B.
+        let a = syntheticTargetAnalysis(low: 40, lowMid: 5, mid: 40, high: 10, air: 5, lufs: -5, crest: 5)
+        let b = syntheticTargetAnalysis(low: 33, lowMid: 12, mid: 36, high: 18, air: 13, lufs: -12, crest: 10)
+        let c = syntheticTargetAnalysis(low: 45, lowMid: 12, mid: 36, high: 18, air: 13, lufs: -4, crest: 10)
+
+        let ab = MixAnalyzer.targetConvergence(a: a, b: b, profile: pop)
+        XCTAssertEqual(ab["genre"] as? String, "pop")
+        let da = doubleValue(ab["distance_a"]) ?? -1
+        let db = doubleValue(ab["distance_b"]) ?? -1
+        XCTAssertGreaterThan(da, 0.0)
+        // low: (33−30)/8 = 0.375; mid: (36−32)/8 = 0.5; every other metric is within range.
+        XCTAssertEqual(db, 0.875, accuracy: 0.001)
+        XCTAssertEqual(doubleValue(ab["delta_distance"]) ?? 9, db - da, accuracy: 0.001)
+        XCTAssertEqual(ab["converged"] as? Bool, true)
+        XCTAssertEqual(ab["b_within_target"] as? Bool, false)
+        XCTAssertEqual(ab["a_within_target"] as? Bool, false)
+        XCTAssertEqual(ab["measured_metric_count"] as? Int, 8)
+        XCTAssertEqual(ab["improved_metrics"] as? [String], [
+            "low_share_pct", "low_mid_share_pct", "mid_share_pct", "high_share_pct",
+            "air_share_pct", "tilt_db", "integrated_lufs", "crest_factor_db"
+        ])
+        XCTAssertTrue((ab["regressed_metrics"] as? [String] ?? []).isEmpty)
+        let metricDistances = ab["metric_distances"] as? [String: Any] ?? [:]
+        let lowRow = metricDistances["low_share_pct"] as? [String: Any] ?? [:]
+        // low target 22–30 (width 8): A 40 → (40−30)/8 = 1.25; B 33 → (33−30)/8 = 0.375
+        XCTAssertEqual(doubleValue(lowRow["distance_a"]) ?? 0, 1.25, accuracy: 0.001)
+        XCTAssertEqual(doubleValue(lowRow["distance_b"]) ?? 0, 0.375, accuracy: 0.001)
+        XCTAssertEqual(doubleValue(lowRow["delta_distance"]) ?? 9, -0.875, accuracy: 0.001)
+        let abSummary = ab["summary"] as? String ?? ""
+        XCTAssertTrue(abSummary.contains("target(pop) convergence:"), abSummary)
+        XCTAssertTrue(abSummary.contains("converged: true"), abSummary)
+        XCTAssertNotNil((ab["definition"] as? [String: Any])?["distance"])
+
+        // B → C moves away from the target on low, tilt and loudness.
+        let bc = MixAnalyzer.targetConvergence(a: b, b: c, profile: pop)
+        XCTAssertEqual(bc["converged"] as? Bool, false)
+        let regressed = bc["regressed_metrics"] as? [String] ?? []
+        XCTAssertTrue(regressed.contains("low_share_pct"), "\(regressed)")
+        XCTAssertTrue(regressed.contains("tilt_db"), "\(regressed)")
+        XCTAssertTrue(regressed.contains("integrated_lufs"), "\(regressed)")
+        XCTAssertTrue((bc["improved_metrics"] as? [String] ?? []).isEmpty)
+        XCTAssertGreaterThan(doubleValue(bc["delta_distance"]) ?? 0, 0.0)
+
+        // Identical out-of-range analyses: no change, not converged.
+        let aa = MixAnalyzer.targetConvergence(a: a, b: a, profile: pop)
+        XCTAssertEqual(doubleValue(aa["delta_distance"]) ?? 9, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(aa["converged"] as? Bool, false)
+        XCTAssertTrue((aa["improved_metrics"] as? [String] ?? []).isEmpty)
+        XCTAssertTrue((aa["regressed_metrics"] as? [String] ?? []).isEmpty)
+
+        // Both within target: converged true with zero distance.
+        let within = syntheticTargetAnalysis(low: 26, lowMid: 15, mid: 28, high: 18, air: 13, lufs: -13, crest: 10)
+        let ww = MixAnalyzer.targetConvergence(a: within, b: within, profile: pop)
+        XCTAssertEqual(doubleValue(ww["distance_a"]) ?? 9, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(ww["converged"] as? Bool, true)
+        XCTAssertEqual(ww["a_within_target"] as? Bool, true)
+        XCTAssertEqual(ww["b_within_target"] as? Bool, true)
+    }
+
+    func testCompareWithTargetGenreAppendsTargetConvergence() {
+        let aS = sineSamples(frames: 48000, frequency: 250, ampL: 0.5, ampR: 0.5)   // loudness −6.87 LUFS (above R&B range)
+        let bS = sineSamples(frames: 48000, frequency: 250, ampL: 0.25, ampR: 0.25) // −12.89 LUFS (within R&B range)
+        let a = MixAnalyzer.analyze(left: aS.0, right: aS.1, durationMs: 1000)
+        let b = MixAnalyzer.analyze(left: bS.0, right: bS.1, durationMs: 1000)
+        let plain = MixAnalyzer.compare(a: a, b: b)
+        XCTAssertNil(plain["target_convergence"])
+
+        let cmp = MixAnalyzer.compare(a: a, b: b, targetGenre: "R&B")
+        let tc = cmp["target_convergence"] as? [String: Any] ?? [:]
+        XCTAssertEqual(tc["genre"] as? String, "rnb")
+        XCTAssertEqual(tc["display_name"] as? String, "R&B")
+        let da = doubleValue(tc["distance_a"]) ?? -1
+        let db = doubleValue(tc["distance_b"]) ?? -1
+        XCTAssertEqual(doubleValue(tc["delta_distance"]) ?? 9, db - da, accuracy: 0.001)
+        // The only change is loudness (−6.87 → −12.89 LUFS, inside −15..−11): improved and converged.
+        XCTAssertEqual(tc["improved_metrics"] as? [String], ["integrated_lufs"])
+        XCTAssertTrue((tc["regressed_metrics"] as? [String] ?? []).isEmpty)
+        XCTAssertEqual(tc["converged"] as? Bool, true)
+        XCTAssertEqual(tc["b_within_target"] as? Bool, false, "shared band shares stay out of target")
+        XCTAssertLessThan(doubleValue(tc["delta_distance"]) ?? 1, 0.0)
+        XCTAssertTrue((tc["summary"] as? String ?? "").contains("target(rnb) convergence:"))
+        XCTAssertTrue((cmp["summary"] as? String ?? "").contains("target(rnb) convergence:"))
+        XCTAssertNotNil((cmp["method"] as? [String: Any])?["target_convergence"])
+
+        // Alias resolves to the same genre; unknown genre is ignored by the analyzer itself.
+        let alias = MixAnalyzer.compare(a: a, b: b, targetGenre: "r and b")
+        XCTAssertEqual((alias["target_convergence"] as? [String: Any])?["genre"] as? String, "rnb")
+        let unknown = MixAnalyzer.compare(a: a, b: b, targetGenre: "polka")
+        XCTAssertNil(unknown["target_convergence"])
+    }
+
+    func testAnalyzeTargetGenreAddsActionableHints() {
+        // 1 kHz sine at 0 dBFS peak: mid above target, low below, low headroom, stereo imbalance.
+        let (l, r) = sineSamples(frames: 48000, frequency: 1000, ampL: 1.0, ampR: 0.5)
+        let out = MixAnalyzer.analyze(left: l, right: r, durationMs: 1000, targetGenre: "R&B")
+        let target = out["target_comparison"] as? [String: Any] ?? [:]
+        let hints = target["actionable_hints"] as? [String] ?? []
+        XCTAssertFalse(hints.isEmpty)
+        XCTAssertTrue(hints.contains { $0.contains("중역 mid(500–2000 Hz) share") && $0.contains("초과") }, "\(hints)")
+        XCTAssertTrue(hints.contains { $0.contains("저역 low(20–250 Hz)") && $0.contains("부족") }, "\(hints)")
+        XCTAssertTrue(hints.contains { $0.contains("스펙트럴 tilt") }, "\(hints)")
+        XCTAssertTrue(hints.contains { $0.contains("통합 라우드니스") }, "\(hints)")
+        XCTAssertTrue(hints.contains { $0.contains("크레스트 팩터") }, "\(hints)")
+        XCTAssertTrue(hints.contains { $0.contains("low_headroom") || $0.contains("clipping_detected") }, "\(hints)")
+        XCTAssertTrue(hints.contains { $0.contains("stereo_imbalance") }, "\(hints)")
+        XCTAssertTrue(hints.last?.contains("compare_ranges(target_genre: \"R&B\")") ?? false, "\(hints.last ?? "")")
+        let definitions = target["definitions"] as? [String: Any] ?? [:]
+        XCTAssertNotNil(definitions["actionable_hints"] as? String)
+
+        // Clipping + DC + imbalance hints cite the measured numbers (no causal claim).
+        let flat = [Float](repeating: 1.0, count: 24000)
+        let dcRight = [Float](repeating: 0.005, count: 24000)
+        let clipped = MixAnalyzer.analyze(left: flat, right: dcRight, durationMs: 500, targetGenre: "pop")
+        let clippedHints = (clipped["target_comparison"] as? [String: Any] ?? [:])["actionable_hints"] as? [String] ?? []
+        XCTAssertTrue(clippedHints.contains { $0.contains("클리핑 경고 clipping_detected") && $0.contains("클리핑 샘플 24000개") }, "\(clippedHints)")
+        XCTAssertTrue(clippedHints.contains { $0.contains("헤드룸 경고 low_headroom") }, "\(clippedHints)")
+        XCTAssertTrue(clippedHints.contains { $0.contains("DC 오프셋 경고 dc_offset") }, "\(clippedHints)")
+        XCTAssertTrue(clippedHints.contains { $0.contains("스테레오 밸런스 경고 stereo_imbalance") }, "\(clippedHints)")
+
+        // Silent range: no measurable metrics, one silent hint plus the follow-up compare hint.
+        let zeros = [Float](repeating: 0, count: 24000)
+        let silent = MixAnalyzer.analyze(left: zeros, right: zeros, durationMs: 500, targetGenre: "pop")
+        let silentTarget = silent["target_comparison"] as? [String: Any] ?? [:]
+        let silentHints = silentTarget["actionable_hints"] as? [String] ?? []
+        XCTAssertEqual(silentHints.count, 2, "\(silentHints)")
+        XCTAssertTrue(silentHints.contains { $0.contains("무음 구간 silent_range") }, "\(silentHints)")
+        XCTAssertFalse(silentHints.contains { $0.contains("중역 mid") }, "\(silentHints)")
+        XCTAssertEqual(silentTarget["measured_metric_count"] as? Int, 0)
+        XCTAssertTrue((silentTarget["summary"] as? String ?? "").contains("no measurable metrics"))
+    }
 }

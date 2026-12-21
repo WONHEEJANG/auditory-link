@@ -37,7 +37,7 @@ mcp_bin = sys.argv[2]
 with open(endpoint_path) as f:
     ep = json.load(f)
 base = "http://%s:%d" % (ep["host"], ep["port"])
-check(ep.get("version") == "0.9", "endpoint.json version 0.9")
+check(ep.get("version") == "0.10", "endpoint.json version 0.10")
 check(len(ep.get("token", "")) >= 40, "endpoint.json carries a per-install token")
 check(ep.get("consentKey") is not None, "endpoint.json has test-mode consent key")
 
@@ -142,7 +142,7 @@ check(tool_names == expected_tools, "tools/list has 10 tools: %s" % tool_names)
 
 # get_capabilities
 res, capm = tool("get_capabilities")
-check(res.get("isError") is False and capm.get("version") == "0.9", "get_capabilities ok, version 0.9")
+check(res.get("isError") is False and capm.get("version") == "0.10", "get_capabilities ok, version 0.10")
 check(capm.get("state") == "capturing", "get_capabilities state capturing")
 check(capm["audio"]["policy"] == "approval_required" and capm["audio"]["max_duration_ms"] == 8000,
       "audio policy approval_required, max 8000 ms")
@@ -153,8 +153,13 @@ check(capm.get("analysis", {}).get("supported") is True and capm["analysis"].get
 check(len(capm["analysis"].get("bands", [])) == 8 and capm["analysis"].get("loudness_standard") == "ITU-R BS.1770-4",
       "analysis capabilities: 8 bands, BS.1770-4 loudness")
 check(capm["analysis"].get("target_genre_arg") == "target_genre" and len(capm["analysis"].get("target_genres", [])) == 7
-      and "rnb" in capm["analysis"]["target_genres"] and "target_comparison" in capm["analysis"].get("metrics", []),
-      "analysis capabilities: 7 genre targets + target_comparison metric")
+      and "rnb" in capm["analysis"]["target_genres"] and "target_comparison" in capm["analysis"].get("metrics", [])
+      and "actionable_hints" in capm["analysis"].get("metrics", []),
+      "analysis capabilities: 7 genre targets + target_comparison + actionable_hints metrics")
+ccmp = capm.get("comparison", {})
+check(ccmp.get("target_genre_arg") == "target_genre" and len(ccmp.get("target_genres", [])) == 7
+      and "target_convergence" in ccmp.get("metrics", []),
+      "comparison capabilities: target_genre + target_convergence metric")
 check(len(capm["analysis"].get("target_profiles", [])) == 7 and capm["analysis"]["target_profiles"][0].get("id") == "pop"
       and "shares_pct" in capm["analysis"]["target_profiles"][0],
       "analysis capabilities: target_profiles list (pop first, shares_pct)")
@@ -279,8 +284,8 @@ check(range_id.startswith("r") and pass_id.startswith("p"), "range_id %s / pass_
 # analyze_range (v0.6 mix diagnostics — no approval needed)
 res, an = tool("analyze_range", {"session_id": sid, "range_id": range_id})
 check(res.get("isError") is False, "analyze_range ok")
-check(an.get("version") == "0.9" and an.get("range_id") == range_id and an.get("requires_approval") is False,
-      "analyze_range version 0.9 / range_id / requires_approval false")
+check(an.get("version") == "0.10" and an.get("range_id") == range_id and an.get("requires_approval") is False,
+      "analyze_range version 0.10 / range_id / requires_approval false")
 al = an["levels"]
 check(abs(al["peak_dbfs"]["L"] - 0.0) <= 0.2 and abs(al["peak_dbfs"]["R"] - (-6.02)) <= 0.2,
       "analyze levels peak L %.2f / R %.2f dBFS" % (al["peak_dbfs"]["L"], al["peak_dbfs"]["R"]))
@@ -329,6 +334,13 @@ check(len(mid_dev) == 1 and mid_dev[0].get("direction") == "above" and mid_dev[0
       "target deviation text: %s" % (mid_dev[0].get("text") if mid_dev else None))
 check("mid_share_pct_above_target" in tt.get("flags", []) and "target(rnb):" in tan.get("summary", ""),
       "target_comparison flags + summary")
+ah = tt.get("actionable_hints", [])
+check(isinstance(ah, list) and len(ah) >= 3 and any("mid(500–2000 Hz) share" in h and "초과" in h for h in ah),
+      "target_comparison actionable_hints: mid excess hint (%d hints)" % len(ah))
+check(any("low_headroom" in h or "clipping_detected" in h for h in ah) and any("stereo_imbalance" in h for h in ah),
+      "target_comparison actionable_hints: flag hints cite headroom/clipping/balance")
+check(any("compare_ranges(target_genre: \"R&B\")" in h for h in ah),
+      "target_comparison actionable_hints: follow-up compare_ranges hint")
 res, tan_bad = tool("analyze_range", {"session_id": sid, "range_id": range_id, "target_genre": "polka"})
 check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "BAD_REQUEST",
       "analyze_range unknown target_genre -> BAD_REQUEST")
@@ -336,8 +348,8 @@ check(res.get("isError") is True and res.get("structuredContent", {}).get("error
 # compare_ranges (v0.7 A/B comparison — same range as A and B => zero delta, no approval)
 res, cmp = tool("compare_ranges", {"session_id": sid, "range_id_a": range_id, "range_id_b": range_id})
 check(res.get("isError") is False, "compare_ranges ok")
-check(cmp.get("version") == "0.9" and cmp.get("requires_approval") is False and cmp.get("range_a", {}).get("range_id") == range_id,
-      "compare_ranges version 0.9 / requires_approval false / range_a")
+check(cmp.get("version") == "0.10" and cmp.get("requires_approval") is False and cmp.get("range_a", {}).get("range_id") == range_id,
+      "compare_ranges version 0.10 / requires_approval false / range_a")
 check(cmp.get("range_b", {}).get("range_id") == range_id, "compare_ranges range_b echoed")
 cl = cmp.get("loudness", {}).get("integrated_lufs", {})
 check(abs(cl.get("a", 0) - (-2.04)) <= 0.3 and abs(cl.get("delta", 9)) <= 0.01,
@@ -357,6 +369,22 @@ ctb = cmp.get("tone_balance", {})
 check(isinstance(ctb.get("low_share_pct"), dict) and "delta" in ctb["low_share_pct"]
       and isinstance(ctb.get("air_share_pct"), dict), "compare tone_balance macro shares with delta")
 check("mix_flags: none" in cmp.get("summary", ""), "compare summary includes mix_flags none")
+check("target_convergence" not in cmp, "compare_ranges without target_genre has no target_convergence")
+# v0.10: compare_ranges + target_genre -> target_convergence (A -> B toward a genre target)
+res, cmpt = tool("compare_ranges", {"session_id": sid, "range_id_a": range_id, "range_id_b": range_id, "target_genre": "R&B"})
+check(res.get("isError") is False, "compare_ranges target_genre ok")
+cv = cmpt.get("target_convergence", {})
+check(cv.get("genre") == "rnb" and cv.get("display_name") == "R&B", "target_convergence genre rnb / display R&B")
+check(isinstance(cv.get("distance_a"), (int, float)) and isinstance(cv.get("distance_b"), (int, float))
+      and abs(cv.get("delta_distance", 9)) <= 0.0001 and cv.get("converged") is False,
+      "target_convergence same-range: distance %.3f, delta 0, converged false" % cv.get("distance_a", -1))
+check(cv.get("improved_metrics") == [] and cv.get("regressed_metrics") == [] and cv.get("b_within_target") is False,
+      "target_convergence same-range: no improved/regressed metrics, B not within target")
+check("target(rnb) convergence:" in cv.get("summary", "") and "target(rnb) convergence:" in cmpt.get("summary", ""),
+      "target_convergence summary + compare summary suffix")
+res, cmpt_bad = tool("compare_ranges", {"session_id": sid, "range_id_a": range_id, "range_id_b": range_id, "target_genre": "polka"})
+check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "BAD_REQUEST",
+      "compare_ranges unknown target_genre -> BAD_REQUEST")
 res, cmp_bad = tool("compare_ranges", {"session_id": sid, "range_id_a": range_id})
 check(res.get("isError") is True and res.get("structuredContent", {}).get("error_code") == "BAD_REQUEST",
       "compare_ranges missing range_id_b -> BAD_REQUEST")

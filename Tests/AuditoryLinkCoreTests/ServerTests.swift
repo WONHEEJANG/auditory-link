@@ -31,7 +31,7 @@ final class ServerTests: XCTestCase {
 
         let ok = await httpCall(server: server, method: "GET", path: "/v1/capabilities", requestId: "req-test-42")
         XCTAssertEqual(ok.status, 200)
-        XCTAssertEqual(ok.json["version"] as? String, "0.9")
+        XCTAssertEqual(ok.json["version"] as? String, "0.10")
         XCTAssertEqual(ok.json["request_id"] as? String, "req-test-42")
 
         let unknown = await httpCall(server: server, method: "GET", path: "/v1/nope")
@@ -64,7 +64,7 @@ final class ServerTests: XCTestCase {
         let cap = await httpCall(server: server, method: "GET", path: "/v1/capabilities")
         XCTAssertEqual(cap.status, 200)
         let json = cap.json
-        XCTAssertEqual(json["version"] as? String, "0.9")
+        XCTAssertEqual(json["version"] as? String, "0.10")
         XCTAssertEqual(json["state"] as? String, "capturing")
         let capture = json["capture"] as? [String: Any] ?? [:]
         XCTAssertEqual(capture["active"] as? Bool, true)
@@ -99,10 +99,15 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(analysis["loudness_standard"] as? String, "ITU-R BS.1770-4")
         XCTAssertEqual((analysis["bands"] as? [[String: Any]])?.count, 8)
         XCTAssertTrue((analysis["metrics"] as? [String] ?? []).contains("target_comparison"))
+        XCTAssertTrue((analysis["metrics"] as? [String] ?? []).contains("actionable_hints"))
         XCTAssertEqual(analysis["target_genre_arg"] as? String, "target_genre")
         XCTAssertEqual(analysis["target_genres"] as? [String], ["pop", "rock", "hip_hop", "rnb", "lofi", "jazz", "edm"])
         XCTAssertEqual((analysis["target_profiles"] as? [[String: Any]])?.count, 7)
         XCTAssertNotNil(analysis["target_profile_basis"] as? String)
+        let comparisonCap = json["comparison"] as? [String: Any] ?? [:]
+        XCTAssertEqual(comparisonCap["target_genre_arg"] as? String, "target_genre")
+        XCTAssertEqual(comparisonCap["target_genres"] as? [String], ["pop", "rock", "hip_hop", "rnb", "lofi", "jazz", "edm"])
+        XCTAssertTrue((comparisonCap["metrics"] as? [String] ?? []).contains("target_convergence"))
         let adapter = json["session_adapter"] as? [String: Any] ?? [:]
         XCTAssertEqual(adapter["daw_session_supported"] as? Bool, false)
         XCTAssertEqual(adapter["per_track_signal"] as? Bool, false)
@@ -188,7 +193,7 @@ final class ServerTests: XCTestCase {
         // 1) measure_range (500 ms → 2 windows)
         let measure = await httpCall(server: server, method: "POST", path: "/v1/measure", body: ["session_id": sid, "duration_ms": 500], requestId: "req-m1")
         XCTAssertEqual(measure.status, 200)
-        XCTAssertEqual(measure.json["version"] as? String, "0.9")
+        XCTAssertEqual(measure.json["version"] as? String, "0.10")
         XCTAssertEqual(measure.json["request_id"] as? String, "req-m1")
         XCTAssertEqual(measure.json["range_id"] as? String, "r1")
         XCTAssertEqual(measure.json["pass_id"] as? String, "p1")
@@ -351,7 +356,7 @@ final class ServerTests: XCTestCase {
         let analysis = await httpCall(server: server, method: "POST", path: "/v1/analyze", body: ["session_id": sid, "range_id": rangeId], requestId: "req-a2")
         XCTAssertEqual(analysis.status, 200, "error: \(analysis.json)")
         let json = analysis.json
-        XCTAssertEqual(json["version"] as? String, "0.9")
+        XCTAssertEqual(json["version"] as? String, "0.10")
         XCTAssertEqual(json["request_id"] as? String, "req-a2")
         XCTAssertEqual(json["range_id"] as? String, rangeId)
         XCTAssertEqual(json["session_id"] as? String, sid)
@@ -435,6 +440,11 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(target["matched"] as? Bool, false)
         XCTAssertTrue((targeted.json["summary"] as? String ?? "").contains("target(rnb):"))
         XCTAssertGreaterThan((target["deviations"] as? [[String: Any]])?.count ?? 0, 0)
+        let hints = target["actionable_hints"] as? [String] ?? []
+        XCTAssertFalse(hints.isEmpty)
+        XCTAssertTrue(hints.contains { $0.contains("중역 mid(500–2000 Hz) share") }, "\(hints)")
+        XCTAssertTrue(hints.contains { $0.contains("low_headroom") || $0.contains("clipping_detected") }, "\(hints)")
+        XCTAssertNotNil((target["definitions"] as? [String: Any])?["actionable_hints"])
         let badGenre = await httpCall(server: server, method: "POST", path: "/v1/analyze", body: ["session_id": sid, "range_id": rangeId, "target_genre": "polka"])
         XCTAssertEqual(badGenre.status, 400)
         XCTAssertEqual(errorCode(badGenre.json), "BAD_REQUEST")
@@ -721,7 +731,7 @@ final class ServerTests: XCTestCase {
         let cmp = await httpCall(server: server, method: "POST", path: "/v1/compare", body: ["session_id": sid, "range_id_a": rangeA, "range_id_b": rangeB], requestId: "req-cmp")
         XCTAssertEqual(cmp.status, 200, "error: \(cmp.json)")
         let json = cmp.json
-        XCTAssertEqual(json["version"] as? String, "0.9")
+        XCTAssertEqual(json["version"] as? String, "0.10")
         XCTAssertEqual(json["request_id"] as? String, "req-cmp")
         XCTAssertEqual(json["session_id"] as? String, sid)
         XCTAssertEqual(json["requires_approval"] as? Bool, false)
@@ -784,10 +794,32 @@ final class ServerTests: XCTestCase {
         let toneBalance = json["tone_balance"] as? [String: Any] ?? [:]
         XCTAssertNotNil(toneBalance["low_share_pct"] as? [String: Any])
         XCTAssertNotNil(toneBalance["air_share_pct"] as? [String: Any])
+        XCTAssertNil(json["target_convergence"])
 
         let auditEntries = server.audit.readEntries().filter { ($0["tool"] as? String) == "compare_ranges" }
         XCTAssertEqual(auditEntries.count, 1)
         XCTAssertEqual(auditEntries.first?["result"] as? String, "ok")
+
+        // v0.10: target_genre adds target_convergence (A → B distance to the genre target).
+        let targeted = await httpCall(server: server, method: "POST", path: "/v1/compare", body: ["session_id": sid, "range_id_a": rangeA, "range_id_b": rangeB, "target_genre": "R&B"])
+        XCTAssertEqual(targeted.status, 200, "error: \(targeted.json)")
+        let conv = targeted.json["target_convergence"] as? [String: Any] ?? [:]
+        XCTAssertEqual(conv["genre"] as? String, "rnb")
+        XCTAssertNotNil(conv["distance_a"] as? NSNumber)
+        XCTAssertNotNil(conv["distance_b"] as? NSNumber)
+        XCTAssertNotNil(conv["delta_distance"] as? NSNumber)
+        XCTAssertNotNil(conv["converged"] as? Bool)
+        XCTAssertNotNil(conv["improved_metrics"] as? [String])
+        XCTAssertNotNil(conv["regressed_metrics"] as? [String])
+        XCTAssertNotNil(conv["metric_distances"] as? [String: Any])
+        XCTAssertTrue((conv["summary"] as? String ?? "").contains("target(rnb) convergence:"))
+        XCTAssertTrue((targeted.json["summary"] as? String ?? "").contains("target(rnb) convergence:"))
+        let badGenre = await httpCall(server: server, method: "POST", path: "/v1/compare", body: ["session_id": sid, "range_id_a": rangeA, "range_id_b": rangeB, "target_genre": "polka"])
+        XCTAssertEqual(badGenre.status, 400)
+        XCTAssertEqual(errorCode(badGenre.json), "BAD_REQUEST")
+        let badType = await httpCall(server: server, method: "POST", path: "/v1/compare", body: ["session_id": sid, "range_id_a": rangeA, "range_id_b": rangeB, "target_genre": 42])
+        XCTAssertEqual(badType.status, 400)
+        XCTAssertEqual(errorCode(badType.json), "BAD_REQUEST")
 
         // Validation: missing/unknown/mismatched ranges.
         let missing = await httpCall(server: server, method: "POST", path: "/v1/compare", body: ["session_id": sid, "range_id_a": rangeA])
@@ -808,5 +840,8 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(comparison["supported"] as? Bool, true)
         XCTAssertEqual(comparison["tool"] as? String, "compare_ranges")
         XCTAssertEqual(comparison["requires_approval"] as? Bool, false)
+        XCTAssertEqual(comparison["target_genre_arg"] as? String, "target_genre")
+        XCTAssertEqual(comparison["target_genres"] as? [String], ["pop", "rock", "hip_hop", "rnb", "lofi", "jazz", "edm"])
+        XCTAssertTrue((comparison["metrics"] as? [String] ?? []).contains("target_convergence"))
     }
 }

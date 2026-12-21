@@ -1,9 +1,23 @@
-# Auditory Link v0.9
+# Auditory Link v0.10
 
 **한 번 켜면, 기존 AI가 DAW 소리와 세션 데이터를 받는다.** macOS 메뉴 막대 앱이 DAW에서 재생 중인 출력 소리를 최근 30초간 메모리에만 보관해 측정값·**믹스 진단**·스펙트로그램·(매회 승인된) 원음을 로컬 MCP로 전달하고, v0.4부터는 **REAPER·Ableton Live·Logic Pro·Pro Tools(PTSL) 프로젝트의 세션 전체 데이터**(템포·박자표·플레이헤드·선택·루프·마커/로케이터·마스터 버스·전체 트랙·라우팅·플러그인 체인/파라미터·센드·클립·MIDI 노트·오토메이션)를 에이전트에게 읽기 전용으로 제공합니다.
 
-> 상태: **v0.9** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.9 변경점은 아래 [v0.9 변경점](#v09-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §16, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md). 최신 릴리스: [v0.9.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.9.0) · [v0.8.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.8.0) · [v0.7.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.7.0) · [v0.6.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.6.0) · [v0.5.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.5.0).
+> 상태: **v0.10** — macOS 14.2+, ad-hoc 서명(공증 없음). v0.10 변경점은 아래 [v0.10 변경점](#v010-변경점-2026-12-21)과 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md) §17, 검증 현황은 [`docs/VERIFICATION.md`](docs/VERIFICATION.md). 최신 릴리스: [v0.10.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.10.0) · [v0.9.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.9.0) · [v0.8.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.8.0) · [v0.7.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.7.0) · [v0.6.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.6.0) · [v0.5.0](https://github.com/WONHEEJANG/auditory-link/releases/tag/v0.5.0).
 > 원 PRD: `Auditory Link PRD v1.0` → 변경점은 [`docs/PRD-v1.1.md`](docs/PRD-v1.1.md).
+
+## v0.10 변경점 (2026-12-21)
+
+- **`compare_ranges` + `target_genre` — A→B가 목표 장르에 가까워졌는지 판정 (`target_convergence`)** (`MixAnalyzer.swift`, `AuditoryLinkServer.swift`, `MCPEngine.swift`):
+  - `compare_ranges`(MCP) · `POST /v1/compare`에 선택 인자 `target_genre`(pop·rock·hip_hop·rnb·lofi·jazz·edm 또는 별칭 `R&B`·`lo-fi`·`hip-hop`·`electronic` 등)를 추가. 알 수 없는 장르·비문자열은 `BAD_REQUEST`(`details.supported_genres`).
+  - 응답에 **`target_convergence{genre, display_name, distance_a, distance_b, delta_distance, converged, a_within_target, b_within_target, measured_metric_count, improved_metrics[], regressed_metrics[], unchanged_metrics[], metric_distances{metric{distance_a,distance_b,delta_distance}}, summary, definition}`** 추가. `distance` = 목표 지표 8종(LUFS·crest·low/low_mid/mid/high/air share·tilt) 각각의 목표 범위 이탈량 ÷ 목표 범위 폭의 합(범위 안 0, 무차원·작을수록 가까움). `delta_distance = distance_b − distance_a`(음수 = 가까워짐), `converged`는 B가 목표 범위 안(`distance_b == 0`)이거나 A보다 거리가 줄었을 때 `true`. `improved_metrics`/`regressed_metrics`가 어느 지표가 좋아졌는지/나빠졌는지 결정론적으로 나열한다. `summary` 끝에도 `· target(rnb) convergence: …`가 붙는다.
+  - `get_capabilities.comparison`에 `target_genre_arg`·`target_genres`·`target_convergence_fields`·`target_convergence_note` 추가, `metrics`에 `target_convergence`. `target_genre` 없는 호출 응답은 그대로다.
+- **`analyze_range` `target_comparison.actionable_hints` — 측정 수치 기반 점검 힌트** (`MixAnalyzer.swift`):
+  - 편차가 있는 지표마다 구체적 대역/파라미터 점검 힌트를 생성한다 — 예: `저역 low(20–250 Hz) share 41.2 % → rnb 목표 30.0–38.0 %보다 3.2 pp 초과 (sub 8.0 % + bass 33.2 %): 20–250 Hz 대역 EQ/레벨을 조정한 뒤 analyze_range로 재측정해 목표 범위로 들어오는지 확인하세요.`
+  - `clipping_detected`(클리핑 샘플 수·임계 0 dBFS), `low_headroom`(headroom·peak dBFS·임계 1 dB), `negative/low_phase_correlation`(상관도·모노 손실·사이드/미드), `dc_offset`, `stereo_imbalance`, `silent_range` 경고도 해당 수치와 함께 점검 힌트로 들어간다. 모든 힌트는 관측 수치와 목표/임계값을 인용하며 **원인을 단정하지 않는다**. 마지막에는 "변경 후 `compare_ranges(target_genre: …)`로 수렴 확인" 안내가 붙는다. `definitions.actionable_hints`에 성격 명시, `get_capabilities.analysis.metrics`에 `actionable_hints` 추가.
+- **메뉴바 마커 행 클릭 → 구간 정보 복사** (`DAWModels.swift`, `AppState.swift`, `MenuBarView.swift`):
+  - "마커 보기" 목록의 마커 행을 클릭하면 그 마커 구간(이 마커 → 다음 마커, 또는 리전 끝)이 `Verse1 (16~48박 · 12.6~37.9초)` 형식으로 클립보드에 복사되고, 행에 `복사됨` 표시와 하단 피드백 줄(`복사됨: …`)이 1.8초간 뜬다. 마지막 마커는 종료 위치 없이 `Outro (176박 · 138.9초)` 형식. `DAWMarkerSegmentFormatter`(Core)가 순수 포맷팅을 담당한다.
+- **다중 박자표·템포 교차 검증 테스트**: 템포 변화 2개(120→60→90 BPM)와 박자표 변화 3개(4/4→3/4→6/8→5/4)가 같은 타임라인에 있을 때 마커 5개의 박/초, 박자표 변화의 `time_seconds`, 마커 구간 `start/end_seconds`를 독립적인 조각별 템포 적분과 교차 검증하는 XCTest 추가(`DAWMarkerSegmentCrossValidationV010Tests`).
+- 프로토콜 `0.10`, MCP 서버 `0.10.0`, 앱 번들 `0.10.0`. 기존 안전 계약(원음 승인·30초 TTL·60초 쿨다운·수신처 fail-closed·0600 토큰)과 오류 코드, MCP 툴 10개 이름은 그대로.
 
 ## v0.9 변경점 (2026-12-21)
 
