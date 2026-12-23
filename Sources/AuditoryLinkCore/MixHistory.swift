@@ -127,24 +127,33 @@ public final class MixHistoryStore {
     /// Appends a snapshot, rolling off the oldest beyond 50, and persists atomically (0600).
     @discardableResult
     public func append(_ snapshot: MixHistorySnapshot) -> MixHistorySnapshot {
+        _ = appendWithPrevious(snapshot)
+        return snapshot
+    }
+
+    /// Returns the immediately preceding snapshot and resulting count in the same
+    /// transaction as the append. Hold the lock through persistence: a delayed
+    /// writer must never replace a newer append or restore a cleared history.
+    @discardableResult
+    public func appendWithPrevious(_ snapshot: MixHistorySnapshot) -> (previous: MixHistorySnapshot?, count: Int) {
         lock.lock()
+        defer { lock.unlock() }
+        let previous = snapshots.last
         snapshots.append(snapshot)
         if snapshots.count > MixHistoryStore.maxSnapshots {
             snapshots = Array(snapshots.suffix(MixHistoryStore.maxSnapshots))
         }
-        let toWrite = snapshots
-        lock.unlock()
-        persist(toWrite)
-        return snapshot
+        persist(snapshots)
+        return (previous, snapshots.count)
     }
 
     /// Clears all snapshots; returns the number removed.
     @discardableResult
     public func clear() -> Int {
         lock.lock()
+        defer { lock.unlock() }
         let removed = snapshots.count
         snapshots = []
-        lock.unlock()
         persist([])
         return removed
     }

@@ -976,13 +976,15 @@ public final class AuditoryLinkServer {
         }
         setLastAnalysis(obj)
         let snap = makeSnapshot(from: obj, targetProfile: targetProfile, label: (body["label"] as? String).flatMap { $0.isEmpty ? nil : $0 }, section: sectionContext.name, sectionType: sectionContext.type, rangeId: rangeId, durationMs: record.durationMs)
-        if boolValue(body["compare_to_history"]) {
-            obj["vs_previous_snapshot"] = MixHistory.delta(previous: history.latest(), current: snap)
-        }
         if boolValue(body["save_snapshot"]) {
-            history.append(snap)
+            let saved = history.appendWithPrevious(snap)
+            if boolValue(body["compare_to_history"]) {
+                obj["vs_previous_snapshot"] = MixHistory.delta(previous: saved.previous, current: snap)
+            }
             obj["saved_snapshot"] = snap.jsonObject
-            obj["history_count"] = history.count()
+            obj["history_count"] = saved.count
+        } else if boolValue(body["compare_to_history"]) {
+            obj["vs_previous_snapshot"] = MixHistory.delta(previous: history.latest(), current: snap)
         }
         audit.log(event: "request", tool: "analyze_range", recipient: recipient, requestId: requestId, durationMs: record.durationMs, result: "ok")
         return obj
@@ -1069,13 +1071,15 @@ public final class AuditoryLinkServer {
         var bForSnapshot = analysisB
         if let rc = obj["reference_comparison"] { bForSnapshot["reference_comparison"] = rc }
         let snap = makeSnapshot(from: bForSnapshot, targetProfile: targetProfile, label: (body["label"] as? String).flatMap { $0.isEmpty ? nil : $0 }, section: nil, sectionType: nil, rangeId: rangeB, durationMs: recB.durationMs)
-        if boolValue(body["compare_to_history"]) {
-            obj["vs_previous_snapshot"] = MixHistory.delta(previous: history.latest(), current: snap)
-        }
         if boolValue(body["save_snapshot"]) {
-            history.append(snap)
+            let saved = history.appendWithPrevious(snap)
+            if boolValue(body["compare_to_history"]) {
+                obj["vs_previous_snapshot"] = MixHistory.delta(previous: saved.previous, current: snap)
+            }
             obj["saved_snapshot"] = snap.jsonObject
-            obj["history_count"] = history.count()
+            obj["history_count"] = saved.count
+        } else if boolValue(body["compare_to_history"]) {
+            obj["vs_previous_snapshot"] = MixHistory.delta(previous: history.latest(), current: snap)
         }
         audit.log(event: "request", tool: "compare_ranges", recipient: recipient, requestId: requestId, durationMs: recA.durationMs, result: "ok")
         return obj
@@ -1214,18 +1218,17 @@ public final class AuditoryLinkServer {
         }
         let label = (body["label"] as? String).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         let snap = makeSnapshot(from: obj, targetProfile: targetProfile, label: label, section: sectionContext.name, sectionType: sectionContext.type, rangeId: rangeId, durationMs: record.durationMs)
-        history.append(snap)
+        let saved = history.appendWithPrevious(snap)
         setLastAnalysis(obj)
-        let previous = history.all().dropLast().last
         audit.log(event: "request", tool: "history_snapshot", recipient: recipient, requestId: requestId, durationMs: record.durationMs, result: "ok")
         return [
             "version": ALVersion,
             "request_id": requestId,
             "snapshot": snap.jsonObject,
-            "count": history.count(),
+            "count": saved.count,
             "max_snapshots": MixHistoryStore.maxSnapshots,
             "latest": snap.jsonObject,
-            "vs_previous_snapshot": MixHistory.delta(previous: previous, current: snap)
+            "vs_previous_snapshot": MixHistory.delta(previous: saved.previous, current: snap)
         ]
     }
 
