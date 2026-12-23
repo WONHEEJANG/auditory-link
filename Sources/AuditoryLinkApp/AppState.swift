@@ -87,7 +87,8 @@ final class AppState: ObservableObject {
 
     let homeDirectory: URL
     var server: AuditoryLinkServer?
-    var historyStore: MixHistoryStore? = nil
+    // The local server owns the sole history store; UI and MCP share it.
+    private var historyStore: MixHistoryStore? { server?.history }
     private var latestRecentAnalysis: [String: Any]? = nil
     private let tapEngine = CoreAudioTapEngine()
     private var feeder: SyntheticFeeder?
@@ -101,7 +102,6 @@ final class AppState: ObservableObject {
 
     init() {
         self.homeDirectory = EndpointStore.defaultHomeDirectory()
-        self.historyStore = MixHistoryStore(home: self.homeDirectory)
         let env = ProcessInfo.processInfo.environment
         if let wav = env["AUDITORY_LINK_TEST_WAV"], !wav.isEmpty, FileManager.default.fileExists(atPath: wav) {
             syntheticWAVURL = URL(fileURLWithPath: wav)
@@ -158,6 +158,7 @@ final class AppState: ObservableObject {
             }
             let port = try s.start()
             self.server = s
+            refreshHistory()
             endpointText = "127.0.0.1:\(port)"
             policyMode = s.policy.mode
             recipientRegistry = s.recipients
@@ -579,6 +580,8 @@ final class AppState: ObservableObject {
     }
 
     private func refreshMeter() {
+        // Reflect agent saves/clears even when capture is stopped or a meter job is busy.
+        refreshHistory()
         guard let server = server, !meterInFlight else { return }
         meterInFlight = true
         meterTick += 1
@@ -784,7 +787,8 @@ final class AppState: ObservableObject {
     // MARK: - Mix history & report (v0.13)
 
     func refreshHistory() {
-        historySnapshots = historyStore?.all() ?? []
+        let snapshots = historyStore?.all() ?? []
+        if historySnapshots != snapshots { historySnapshots = snapshots }
     }
 
     private func currentAnalysisForReport() -> [String: Any]? {
@@ -825,11 +829,11 @@ final class AppState: ObservableObject {
     }
 
     private func mixReportMarkdown() -> String {
-        return MixReportExporter.markdown(analysis: currentAnalysisForReport(), history: historySnapshots, reference: server?.defaultReference, project: dawContext?.projectName)
+        return MixReportExporter.markdown(analysis: currentAnalysisForReport(), history: historyStore?.all() ?? [], reference: server?.defaultReference, project: dawContext?.projectName)
     }
 
     func copyHistoryPrompt() {
-        let text = MixReportExporter.comparisonPrompt(history: historySnapshots, project: dawContext?.projectName)
+        let text = MixReportExporter.comparisonPrompt(history: historyStore?.all() ?? [], project: dawContext?.projectName)
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)

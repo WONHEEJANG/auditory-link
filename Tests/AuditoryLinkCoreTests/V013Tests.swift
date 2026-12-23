@@ -66,6 +66,35 @@ final class MixHistoryStoreV013Tests: XCTestCase {
         XCTAssertEqual(MixHistoryStore(home: home).count(), 0)
     }
 
+    func testConcurrentAppendAndClearPersistSameStateAsMemory() {
+        let home = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let store = MixHistoryStore(home: home)
+        let inputs = (1...40).map { snap($0) }
+        DispatchQueue.concurrentPerform(iterations: inputs.count) { i in
+            if i % 7 == 0 { _ = store.clear() }
+            store.append(inputs[i])
+        }
+        XCTAssertEqual(MixHistoryStore(home: home).all(), store.all())
+        _ = store.clear()
+        XCTAssertEqual(MixHistoryStore(home: home).all(), [])
+    }
+
+    func testAppendReturnsPredecessorAndCount() {
+        let home = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let store = MixHistoryStore(home: home)
+        let a = snap(1)
+        let b = snap(2)
+        let first = store.appendWithPrevious(a)
+        XCTAssertNil(first.previous)
+        XCTAssertEqual(first.count, 1)
+        let second = store.appendWithPrevious(b)
+        XCTAssertEqual(second.previous, a)
+        XCTAssertEqual(second.count, 2)
+        XCTAssertEqual(MixHistoryStore(home: home).all(), [a, b])
+    }
+
     func testDeltaComputesLufsReferenceImprovementAndResolvedIssues() throws {
         let prev = snap(1, lufs: -14.0, ref: 3.4, issues: ["boxiness", "harshness"], mono: "caution")
         let cur = snap(2, lufs: -12.8, ref: 1.8, issues: ["harshness"], mono: "good")
@@ -325,6 +354,46 @@ final class ServerHistoryV013Tests: XCTestCase {
         XCTAssertEqual((del.json["count"] as? NSNumber)?.intValue, 0)
         let histAfter = await httpCall(server: server, method: "GET", path: "/v1/history")
         XCTAssertEqual((histAfter.json["count"] as? NSNumber)?.intValue, 0)
+    }
+
+    // The app writes through server.history (the same store used by these HTTP/MCP endpoints).
+    // Alternate UI-style and agent writes and verify both in the persisted timeline.
+    func testSharedAppStoreAndAgentHistorySurviveRestartAndClear() async throws {
+        let (server, clock, home) = try makeServer()
+        defer { server.stop() }
+        let appHistory = server.history
+        let a = MixHistory.snapshot(from: v013Analysis(amp: 0.12), id: "app-take-a", label: "App A")
+        appHistory.append(a)
+        let first = await httpCall(server: server, method: "GET", path: "/v1/history")
+        XCTAssertEqual(first.status, 200)
+        XCTAssertEqual((first.json["latest"] as? [String: Any])?["id"] as? String, a.id)
+
+        let sid = server.beginSession(source: systemSource())
+        feedSine(engine: server.engine, seconds: 1.0, startAt: 0, frequency: 1000, leftAmp: 0.24, rightAmp: 0.24)
+        clock.now = 1.0
+        let m = await httpCall(server: server, method: "POST", path: "/v1/measure", body: ["session_id": sid, "duration_ms": 1000])
+        XCTAssertEqual(m.status, 200)
+        let range = try XCTUnwrap(m.json["range_id"] as? String)
+        let saved = await httpCall(server: server, method: "POST", path: "/v1/history/snapshot", body: ["session_id": sid, "range_id": range, "label": "Agent B"])
+        XCTAssertEqual(saved.status, 200)
+        let b = try XCTUnwrap((saved.json["snapshot"] as? [String: Any])?["id"] as? String)
+        let delta = saved.json["vs_previous_snapshot"] as? [String: Any]
+        XCTAssertEqual(delta?["from_snapshot_id"] as? String, a.id)
+        XCTAssertEqual(appHistory.all().map(\.id), [a.id, b])
+        let report = await httpCall(server: server, method: "GET", path: "/v1/report")
+        XCTAssertTrue((report.json["report_markdown"] as? String ?? "").contains("App A"))
+        XCTAssertTrue((report.json["report_markdown"] as? String ?? "").contains("Agent B"))
+        XCTAssertEqual(MixHistoryStore(home: home).all().map(\.id), [a.id, b])
+
+        let clear = await httpCall(server: server, method: "DELETE", path: "/v1/history")
+        XCTAssertEqual(clear.status, 200)
+        XCTAssertEqual(appHistory.count(), 0)
+        XCTAssertEqual(MixHistoryStore(home: home).count(), 0)
+        appHistory.append(a)
+        XCTAssertEqual(appHistory.clear(), 1)
+        let final = await httpCall(server: server, method: "GET", path: "/v1/history")
+        XCTAssertEqual((final.json["count"] as? NSNumber)?.intValue, 0)
+        XCTAssertTrue(MixHistoryStore(home: home).all().isEmpty)
     }
 
     func testSnapshotEndpointValidatesInput() async throws {
